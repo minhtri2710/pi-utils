@@ -174,11 +174,11 @@ function resolveModel(ctx: ExtensionContext, key: string | undefined) {
  * Overflow recovery is the exception: Pi never retries a cancelled one and the turn would die over the window,
  * so there a failure falls through to Pi's own compaction, with a warning.
  */
-export function registerCompact(pi: ExtensionAPI, getConfig: () => Config) {
+export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionContext) => Config) {
   /** The summary our handler last returned, so session_compact can tell whether it survived. */
   let ours: string | undefined;
   pi.on("session_before_compact", async (event, ctx) => {
-    const { enabled, model: key } = getConfig().compact;
+    const { enabled, model: key } = getConfig(ctx).compact;
     if (!enabled) return;
     const { preparation, branchEntries, customInstructions, signal } = event;
     const fail = (message: string) => {
@@ -213,6 +213,7 @@ export function registerCompact(pi: ExtensionAPI, getConfig: () => Config) {
         },
       };
     } catch (error) {
+      if (signal.aborted) return { cancel: true };
       return fail(error instanceof Error ? error.message : String(error));
     }
   });

@@ -70,3 +70,49 @@ test("readConfig: missing file is the defaults, a bad model throws, a valid file
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const load = async (dir: string) => {
+  const { default: extension } = await import("./index.ts");
+  const handlers: Record<string, any> = {}, commands: Record<string, any> = {};
+  extension({ on: (name: string, handler: any) => { handlers[name] = handler; }, registerCommand: (name: string, command: any) => { commands[name] = command; } } as any);
+  return { handlers, commands };
+};
+
+test("a pi-utils.json edited after session_start is used by compaction and /utils", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-utils-agent-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; rmSync(dir, { recursive: true, force: true }); });
+  const { handlers, commands } = await load(dir);
+  const notes: string[] = [];
+  const file = join(dir, "pi-utils.json");
+  writeFileSync(file, "{ not json");
+  const ctx: any = { mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async () => {} }, model: undefined, modelRegistry: { find: () => undefined } };
+  await handlers.session_start({}, ctx);
+  assert.equal(notes.length, 1);
+  // Fixed by hand while the session runs: compaction sees it, and /utils no longer refuses.
+  writeFileSync(file, JSON.stringify({ compact: { enabled: true, model: "openai/gpt-5" } }));
+  notes.length = 0;
+  const outcome = await handlers.session_before_compact({ reason: "manual", signal: new AbortController().signal, preparation: {}, branchEntries: [] }, ctx);
+  assert.deepEqual(outcome, { cancel: true });
+  assert.match(notes.join("\n"), /model openai\/gpt-5 is not registered/);
+  notes.length = 0;
+  await commands.utils.handler("", ctx);
+  assert.deepEqual(notes, []);
+});
+
+test("a compaction aborted by the user cancels quietly, whatever the model call threw", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-utils-agent-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, "pi-utils.json"), JSON.stringify({ compact: { enabled: true } }));
+  const { handlers } = await load(dir);
+  const notes: string[] = [];
+  const controller = new AbortController();
+  const model = { id: "m", provider: "p" };
+  const ctx: any = { ui: { notify: (message: string) => notes.push(message) }, model, modelRegistry: { streamSimple: () => ({ result: async () => { controller.abort(); throw new Error("The operation was aborted"); } }) } };
+  const outcome = await handlers.session_before_compact({ reason: "manual", signal: controller.signal, preparation: { messagesToSummarize: [], turnPrefixMessages: [], fileOps: { read: new Set(), edited: new Set(), written: new Set() } }, branchEntries: [] }, ctx);
+  assert.deepEqual(outcome, { cancel: true });
+  assert.deepEqual(notes, []);
+});
