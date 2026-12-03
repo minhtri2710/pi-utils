@@ -12,27 +12,27 @@ export default function (pi: ExtensionAPI) {
   let loadError: string | undefined;
 
   /** Rereads pi-utils.json, so an edit made since session_start is used and a fixed file is no longer an error. */
-  function reload(ctx: Pick<ExtensionContext, "ui">) {
-    try { config = readConfig(configFile()); loadError = undefined; } catch (error) { config = defaults(); loadError = (error as Error).message; ctx.ui.notify(`pi-utils: ${loadError}`, "error"); }
+  function reload(notify?: ExtensionContext["ui"]["notify"]) {
+    try { config = readConfig(configFile()); loadError = undefined; } catch (error: unknown) { config = defaults(); loadError = error instanceof Error ? error.message : String(error); notify?.(`pi-utils: ${loadError}`, "error"); }
     return loadError === undefined;
   }
 
-  pi.on("session_start", async (_event, ctx) => { reload(ctx); });
+  pi.on("session_start", async (_event, ctx) => { reload(ctx.ui.notify); });
 
-  registerCompact(pi, (ctx) => { reload(ctx); return config; });
+  registerCompact(pi, (ctx) => { reload(ctx.ui.notify); return config; });
 
   pi.registerCommand("utils", {
     description: "Turn pi-utils features on or off",
     handler: async (_args, ctx) => {
       if (ctx.mode !== "tui") { ctx.ui.notify("/utils needs interactive Pi", "warning"); return; }
-      if (!reload({ ui: { notify: () => {} } as never })) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return; }
+      if (!reload()) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return; }
       const hint = `Saved to ${configFile()}. Set compact.model there ("provider/id") to summarize with another model.`;
       await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
         const border = new DynamicBorder((text) => theme.fg("border", text));
         const items = FEATURES.map((feature) => ({ id: feature.id, label: feature.label, description: feature.description, currentValue: config[feature.id].enabled ? "on" : "off", values: ["off", "on"] }));
         const list = new SettingsList(items, Math.max(3, items.length), getSettingsListTheme(), (id, value) => {
           // The file may have changed since the list opened: the toggle is applied to what it holds now.
-          if (!reload({ ui: { notify: () => {} } as never })) { list.updateValue(id, value === "on" ? "off" : "on"); ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); tui.requestRender(); return; }
+          if (!reload()) { list.updateValue(id, value === "on" ? "off" : "on"); ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); tui.requestRender(); return; }
           const before = config;
           config = { ...config, [id]: { ...config[id as keyof Config], enabled: value === "on" } };
           try { writeConfig(configFile(), config); } catch (error) { config = before; list.updateValue(id, before[id as keyof Config].enabled ? "on" : "off"); ctx.ui.notify(`pi-utils: ${(error as Error).message}`, "error"); }

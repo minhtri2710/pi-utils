@@ -6,7 +6,7 @@ One Pi extension for small utilities, each with its own on/off switch. Run `/uti
 
 ### compact
 
-Replaces Pi's compaction prompt, for `/compact` and automatic compaction. It hooks `session_before_compact` and summarizes the old messages with its own prompt (`COMPACT_PROMPT` in `compact.ts`).
+Replaces Pi's compaction prompt, for `/compact` and automatic compaction. It hooks `session_before_compact` and summarizes the old messages with the `buildPrompt()` helper in `compact.ts`.
 
 - The text after `/compact` goes into the prompt as `Additional Instructions`.
 - The model writes an `<analysis>` block and a `<summary>` block. Only the `<summary>` body is saved to the session. If the reply has no `<summary>` tag, the whole reply is saved.
@@ -31,7 +31,7 @@ Replaces Pi's compaction prompt, for `/compact` and automatic compaction. It hoo
 
 ## Load
 
-Add the package directory to `packages` or `extensions` in `~/.pi/agent/settings.json`, or run `pi --extension <path>/pi-utils/index.ts`.
+Add the package directory to `packages` or `extensions` in `~/.pi/agent/settings.json`, or run `pi --extension /path/to/pi-utils/index.ts`.
 
 ## Develop
 

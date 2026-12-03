@@ -125,8 +125,25 @@ export function buildPrompt(conversation: string, previousSummary?: string, cust
 
 /** What goes in the session: the last <summary> body, or the whole reply when the model wrote no tag. */
 export function extractSummary(text: string) {
-  const bodies = [...text.matchAll(/<summary>([\s\S]*?)<\/summary>/g)];
-  return (bodies.at(-1)?.[1] ?? text).trim();
+  let analysisDepth = 0, summaryDepth = 0, summaryStart = -1, lastSummary: string | undefined;
+  for (const match of text.matchAll(/<\/?(analysis|summary)>/giu)) {
+    const closing = match[0][1] === "/", tag = match[1].toLowerCase();
+    if (summaryDepth > 0) {
+      if (tag === "summary") {
+        summaryDepth += closing ? -1 : 1;
+        if (summaryDepth === 0) { lastSummary = text.slice(summaryStart, match.index).trim(); summaryStart = -1; }
+      }
+      continue;
+    }
+    if (tag === "analysis") {
+      if (closing) analysisDepth = Math.max(0, analysisDepth - 1);
+      else analysisDepth++;
+    } else if (!closing && analysisDepth === 0) {
+      summaryStart = (match.index ?? 0) + match[0].length;
+      summaryDepth = 1;
+    }
+  }
+  return lastSummary ?? text.trim();
 }
 
 type FileOps = { read: Set<string>; edited: Set<string>; written: Set<string> };
