@@ -74,10 +74,11 @@ test("readConfig: missing file is the defaults, a bad model throws, a valid file
   }
 });
 
+let settings: Record<string, unknown> = {};
 const load = async () => {
   const { default: extension } = await import("./index.ts");
   const handlers: Record<string, unknown> = {}, commands: Record<string, unknown> = {};
-  const api = { on: (name: string, handler: unknown) => { handlers[name] = handler; return () => {}; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; } } as unknown as ExtensionAPI;
+  const api = { getSettings: () => settings, on: (name: string, handler: unknown) => { handlers[name] = handler; return () => {}; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; } } as unknown as ExtensionAPI;
   const invoke = (registration: Record<string, unknown>, name: string, args: unknown[]) => {
     const value = registration[name];
     const handler = value && typeof value === "object" && "handler" in value ? value.handler : value;
@@ -213,4 +214,94 @@ test("a compaction aborted by the user cancels quietly, whatever the model call 
   const outcome = await event("session_before_compact", { reason: "manual", signal: controller.signal, preparation: { messagesToSummarize: [], turnPrefixMessages: [], fileOps: { read: new Set(), edited: new Set(), written: new Set() } }, branchEntries: [] }, ctx);
   assert.deepEqual(outcome, { cancel: true });
   assert.deepEqual(notes, []);
+});
+
+const withAgentDir = (t: { after(fn: () => void): void }, config: unknown) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-utils-fixes-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, "pi-utils.json"), JSON.stringify(config));
+  return dir;
+};
+
+test("a config behind a symlink is read with its BOM and written through the link", async (t) => {
+  const { lstatSync, symlinkSync } = await import("node:fs");
+  const dir = withAgentDir(t, {});
+  const realCfg = join(dir, "real.json");
+  const linkCfg = join(dir, "link.json");
+  writeFileSync(realCfg, `\uFEFF${JSON.stringify({ compact: { enabled: true } })}`);
+  symlinkSync(realCfg, linkCfg);
+  assert.deepEqual(readConfig(linkCfg), { compact: { enabled: true } });
+  writeConfig(linkCfg, { compact: { enabled: true, model: "p/m" } });
+  assert.equal(lstatSync(linkCfg).isSymbolicLink(), true);
+  assert.equal(readConfig(realCfg).compact.model, "p/m");
+});
+
+test("an unclosed <summary> keeps what was written", () => {
+  assert.equal(extractSummary("<analysis>notes</analysis>\n<summary>partial summary"), "partial summary");
+});
+
+test("a split turn's prefix is framed in its own tag", () => {
+  assert.ok(buildPrompt("CONV", undefined, undefined, "PREFIX").includes("<turn-prefix>\nPREFIX\n</turn-prefix>"));
+});
+
+/** A compaction run against a model that answers from `answers` in order; `usages` collects what is recorded as discarded. */
+async function compactWith(t: { after(fn: () => void): void }, answers: unknown[]) {
+  withAgentDir(t, { compact: { enabled: true } });
+  const usages: unknown[] = [], notes: string[] = [], prompts: string[] = [];
+  const { default: utils } = await import("./index.ts");
+  const handlers: Record<string, Function> = {};
+  utils({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, getSettings: () => settings, appendUsage: (u: unknown) => { usages.push(u); } } as never);
+  const ctx: any = {
+    ui: { notify: (msg: string) => notes.push(msg) },
+    model: { id: "m", provider: "p", reasoning: false },
+    modelRegistry: { find: () => undefined, streamSimple: (_m: unknown, req: any) => ({ result: async () => { prompts.push(req.messages[0].content[0].text); return answers.shift(); } }) },
+  };
+  await handlers.session_start({}, ctx);
+  const preparation = {
+    isSplitTurn: true,
+    messagesToSummarize: [{ role: "user", content: [{ type: "text", text: "main msg" }], timestamp: 1 }],
+    turnPrefixMessages: [{ role: "user", content: [{ type: "text", text: "split prefix" }], timestamp: 2 }],
+    firstKeptEntryId: "e1", tokensBefore: 100, fileOps: ops([]),
+  };
+  const run = () => handlers.session_before_compact({ reason: "manual", signal: new AbortController().signal, preparation, branchEntries: [] }, ctx);
+  return { run, usages, notes, prompts };
+}
+
+test("a split turn's prefix reaches the model", async (t) => {
+  settings = {};
+  const { run, prompts } = await compactWith(t, [fauxAssistantMessage("<summary>ok</summary>")]);
+  await run();
+  assert.ok(prompts[0].includes("<turn-prefix>"));
+});
+
+test("a transient error is retried per Pi's retry settings and its usage is recorded once", async (t) => {
+  settings = { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } };
+  const { run, usages } = await compactWith(t, [
+    { ...fauxAssistantMessage("retry me", { stopReason: "error", errorMessage: "429 rate limit" }), usage: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
+    fauxAssistantMessage("<summary>recovered</summary>"),
+  ]);
+  const result = await run();
+  assert.equal(result.compaction.summary, "recovered");
+  assert.equal(usages.length, 1);
+});
+
+test("with retry disabled a transient error fails the compaction at once", async (t) => {
+  settings = { retry: { enabled: false } };
+  const { run, usages, prompts } = await compactWith(t, [
+    { ...fauxAssistantMessage("no", { stopReason: "error", errorMessage: "429 rate limit" }), usage: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } },
+    fauxAssistantMessage("<summary>never asked</summary>"),
+  ]);
+  assert.deepEqual(await run(), { cancel: true });
+  assert.equal(prompts.length, 1);
+  assert.equal(usages.length, 1);
+});
+
+test("a provider-side abort cancels with a notice and records its usage", async (t) => {
+  settings = {};
+  const { run, usages, notes } = await compactWith(t, [{ ...fauxAssistantMessage("aborted by upstream", { stopReason: "aborted" }), usage: { input: 3, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }]);
+  assert.deepEqual(await run(), { cancel: true });
+  assert.ok(notes.some((n) => /aborted/i.test(n)));
+  assert.equal(usages.length, 1);
 });

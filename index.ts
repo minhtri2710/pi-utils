@@ -17,9 +17,9 @@ export default function (pi: ExtensionAPI) {
     return loadError === undefined;
   }
 
-  pi.on("session_start", async (_event, ctx) => { reload(ctx.ui.notify); });
+  pi.on("session_start", async (_event, ctx) => { reload((message, level) => ctx.ui.notify(message, level)); });
 
-  registerCompact(pi, (ctx) => { reload(ctx.ui.notify); return config; });
+  registerCompact(pi, (ctx) => { reload((message, level) => ctx.ui.notify(message, level)); return config; });
 
   pi.registerCommand("utils", {
     description: "Turn pi-utils features on or off",
@@ -35,7 +35,7 @@ export default function (pi: ExtensionAPI) {
           if (!reload()) { list.updateValue(id, value === "on" ? "off" : "on"); ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); tui.requestRender(); return; }
           const before = config;
           config = { ...config, [id]: { ...config[id as keyof Config], enabled: value === "on" } };
-          try { writeConfig(configFile(), config); } catch (error) { config = before; list.updateValue(id, before[id as keyof Config].enabled ? "on" : "off"); ctx.ui.notify(`pi-utils: ${(error as Error).message}`, "error"); }
+          try { writeConfig(configFile(), config); } catch (error) { config = before; list.updateValue(id, before[id as keyof Config].enabled ? "on" : "off"); ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
           tui.requestRender();
         }, () => done());
         return {

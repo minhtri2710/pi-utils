@@ -1,4 +1,4 @@
-import { uuidv7, type Message } from "@earendil-works/pi-ai";
+import { retryAssistantCall, uuidv7, type AssistantMessage, type Message, type RetryPolicy } from "@earendil-works/pi-ai";
 import { convertToLlm, serializeConversation, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Config } from "./config.ts";
 
@@ -111,11 +111,12 @@ const PROMPT_TAIL = `
 REMINDER: Do NOT call any tools. Respond with plain text only — an <analysis> block followed by a <summary> block. Tool calls will be rejected and you will fail the task.
 `;
 
-/** The conversation, the previous summary if any, then the prompt; /compact text goes in as "Additional Instructions". */
-export function buildPrompt(conversation: string, previousSummary?: string, customInstructions?: string) {
+/** The conversation, the turn prefix (if split), the previous summary if any, then the prompt; /compact text goes in as "Additional Instructions". */
+export function buildPrompt(conversation: string, previousSummary?: string, customInstructions?: string, turnPrefix?: string) {
   const extra = customInstructions?.trim();
   return [
     `<conversation>\n${conversation}\n</conversation>\n\n`,
+    turnPrefix ? `<turn-prefix>\n${turnPrefix}\n</turn-prefix>\n\n` : "",
     previousSummary ? `<previous-summary>\n${previousSummary}\n</previous-summary>\n\n` : "",
     PROMPT_HEAD,
     extra ? `\nAdditional Instructions:\n${extra}\n` : "",
@@ -143,7 +144,9 @@ export function extractSummary(text: string) {
       summaryDepth = 1;
     }
   }
-  return lastSummary ?? text.trim();
+  if (lastSummary !== undefined) return lastSummary;
+  if (summaryDepth > 0 && summaryStart >= 0) return text.slice(summaryStart).trim();
+  return text.trim();
 }
 
 type FileOps = { read: Set<string>; edited: Set<string>; written: Set<string> };
@@ -191,6 +194,9 @@ function resolveModel(ctx: ExtensionContext, key: string | undefined) {
  * Overflow recovery is the exception: Pi never retries a cancelled one and the turn would die over the window,
  * so there a failure falls through to Pi's own compaction, with a warning.
  */
+/** Pi's retry defaults (settings-defaults.js), for a settings file that sets none. */
+const RETRY_DEFAULTS = { enabled: true, maxRetries: 3, baseDelayMs: 2000 };
+
 export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionContext) => Config) {
   /** The summary our handler last returned, so session_compact can tell whether it survived. */
   let ours: string | undefined;
@@ -205,18 +211,64 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
     };
     const model = resolveModel(ctx, key);
     if (!model) return fail(key ? `model ${key} is not registered` : "no model is selected");
+    // One record per response: a retried attempt is recorded when its retry is scheduled, and an abort during the backoff returns that same usage again.
+    const recorded = new WeakSet<object>();
+    const recordDiscardedUsage = (response: { provider?: string; model?: string; usage?: unknown }) => {
+      if (!response.usage || recorded.has(response.usage as object)) return;
+      recorded.add(response.usage as object);
+      try {
+        (pi as { appendUsage?: ExtensionAPI["appendUsage"] }).appendUsage?.({
+          kind: "compaction",
+          provider: response.provider ?? model.provider,
+          model: response.model ?? model.id,
+          usage: response.usage as Parameters<ExtensionAPI["appendUsage"]>[0]["usage"],
+        });
+      } catch {}
+    };
     try {
-      const conversation = serializeConversation(convertToLlm([...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]));
-      const prompt: Message = { role: "user", content: [{ type: "text", text: buildPrompt(conversation, preparation.previousSummary, customInstructions) }], timestamp: Date.now() };
+      const hasSplitPrefix = preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0;
+      const conversation = serializeConversation(convertToLlm(hasSplitPrefix ? preparation.messagesToSummarize : [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]));
+      const turnPrefix = hasSplitPrefix ? serializeConversation(convertToLlm(preparation.turnPrefixMessages)) : undefined;
+      const prompt: Message = { role: "user", content: [{ type: "text", text: buildPrompt(conversation, preparation.previousSummary, customInstructions, turnPrefix) }], timestamp: Date.now() };
       // Same request options as Pi's own summarizer: the session's thinking level on a reasoning model, no prompt cache.
       const reasoning = model.reasoning && ctx.thinkingLevel && ctx.thinkingLevel !== "off" ? ctx.thinkingLevel : undefined;
-      const response = await ctx.modelRegistry.streamSimple(model, { messages: [prompt] }, { signal, reasoning, cacheRetention: "none", sessionId: uuidv7() }).result();
-      if (response.stopReason === "aborted" || signal.aborted) return { cancel: true };
-      if (response.stopReason === "error") return fail(response.errorMessage || "the model returned an error");
-      if (response.stopReason === "length") return fail("generation hit the token cap and the summary is incomplete");
-      if (response.content.some((block) => block.type === "toolCall")) return fail("the model tried to call a tool");
+      // Pi's own summarizer takes the same policy from settings.retry (getRetrySettings).
+      const retry = (pi.getSettings() as { retry?: Partial<RetryPolicy> }).retry;
+      const policy: RetryPolicy = { ...RETRY_DEFAULTS, ...retry };
+
+      let last: AssistantMessage | undefined;
+      const response = await retryAssistantCall(
+        async () => (last = await ctx.modelRegistry.streamSimple(model, { messages: [prompt] }, { signal, reasoning, cacheRetention: "none", sessionId: uuidv7() }).result()),
+        policy,
+        signal,
+        { onRetryScheduled: () => { if (last) recordDiscardedUsage(last); } },
+      );
+      if (signal.aborted) {
+        recordDiscardedUsage(response);
+        return { cancel: true };
+      }
+
+      if (response.stopReason === "aborted") {
+        recordDiscardedUsage(response);
+        return fail(response.errorMessage || "the provider aborted compaction");
+      }
+      if (response.stopReason === "error") {
+        recordDiscardedUsage(response);
+        return fail(response.errorMessage || "the model returned an error");
+      }
+      if (response.stopReason === "length") {
+        recordDiscardedUsage(response);
+        return fail("generation hit the token cap and the summary is incomplete");
+      }
+      if (response.content.some((block) => block.type === "toolCall")) {
+        recordDiscardedUsage(response);
+        return fail("the model tried to call a tool");
+      }
       const summary = extractSummary(response.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"));
-      if (!summary) return fail("the summary was empty");
+      if (!summary) {
+        recordDiscardedUsage(response);
+        return fail("the summary was empty");
+      }
       const previous = branchEntries.findLast((entry) => entry.type === "compaction") as { details?: Details } | undefined;
       const files = fileLists(preparation.fileOps, previous?.details);
       ours = summary + formatFiles(files);

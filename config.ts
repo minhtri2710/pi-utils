@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const CONFIG_FILE = "pi-utils.json";
@@ -18,7 +18,7 @@ const MODEL = /^[^/\s]+\/\S+$/;
 /** A missing file is the defaults; anything malformed throws, so a bad file is never overwritten. */
 export function readConfig(file: string): Config {
   let text: string;
-  try { text = readFileSync(file, "utf8"); } catch (error) {
+  try { text = readFileSync(file, "utf8").replace(/^\uFEFF/, ""); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaults();
     throw error;
   }
@@ -33,13 +33,15 @@ export function readConfig(file: string): Config {
   return { compact: { enabled: enabled ?? false, ...(model !== undefined ? { model } : {}) } };
 }
 
-/** Written beside the file and renamed over it, so a crash or a second Pi never leaves half a file. */
+/** Written beside the file and renamed over it, so a crash or a second Pi never leaves half a file. Resolves symlinks first. */
 export function writeConfig(file: string, config: Config) {
-  mkdirSync(dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
+  let target = file;
+  try { target = realpathSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  mkdirSync(dirname(target), { recursive: true });
+  const temporary = `${target}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx", mode: 0o600 });
-    renameSync(temporary, file);
+    renameSync(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
