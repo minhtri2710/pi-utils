@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const CONFIG_FILE = "pi-utils.json";
@@ -15,6 +15,14 @@ export const FEATURES = [
 
 const MODEL = /^[^/\s]+\/\S+$/;
 
+/** The file's JSON object; a parse error names the file, so the user knows which one to fix. */
+function parseObject(text: string, file: string): Record<string, unknown> {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch (error) { throw new Error(`${file} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} must be a JSON object`);
+  return parsed as Record<string, unknown>;
+}
+
 /** A missing file is the defaults; anything malformed throws, so a bad file is never overwritten. */
 export function readConfig(file: string): Config {
   let text: string;
@@ -22,8 +30,7 @@ export function readConfig(file: string): Config {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaults();
     throw error;
   }
-  const parsed: unknown = JSON.parse(text);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} must be a JSON object`);
+  const parsed = parseObject(text, file);
   const compact = (parsed as { compact?: unknown }).compact;
   if (compact === undefined) return defaults();
   if (!compact || typeof compact !== "object" || Array.isArray(compact)) throw new Error(`compact in ${file} must be an object`);
@@ -33,14 +40,24 @@ export function readConfig(file: string): Config {
   return { compact: { enabled: enabled ?? false, ...(model !== undefined ? { model } : {}) } };
 }
 
-/** Written beside the file and renamed over it, so a crash or a second Pi never leaves half a file. Resolves symlinks first. */
-export function writeConfig(file: string, config: Config) {
-  let target = file;
-  try { target = realpathSync(file); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+/**
+ * Turns one feature on or off in the file: its parsed content is written back with only `<id>.enabled` changed, so keys
+ * this version does not know stay and the file keeps its mode. Written beside the file and renamed over it, so a crash
+ * or a second Pi never leaves half a file. Resolves symlinks first.
+ */
+export function writeEnabled(file: string, id: keyof Config, enabled: boolean) {
+  let target = file, raw: Record<string, unknown> = {}, mode = 0o600;
+  try {
+    target = realpathSync(file);
+    mode = statSync(target).mode & 0o777;
+    raw = parseObject(readFileSync(target, "utf8").replace(/^\uFEFF/, ""), file);
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  const feature = raw[id];
+  raw[id] = { ...(feature && typeof feature === "object" && !Array.isArray(feature) ? feature : {}), enabled };
   mkdirSync(dirname(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    writeFileSync(temporary, `${JSON.stringify(raw, null, 2)}\n`, { flag: "wx", mode });
     renameSync(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { initTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { buildPrompt, extractSummary, failure, fileLists, formatFiles, overrideNotice } from "./compact.ts";
-import { readConfig, writeConfig } from "./config.ts";
+import { readConfig, writeEnabled } from "./config.ts";
 
 const ops = (read: string[], edited: string[] = [], written: string[] = []) => ({ read: new Set(read), edited: new Set(edited), written: new Set(written) });
 
@@ -63,12 +63,19 @@ test("readConfig: missing file is the defaults, a bad model throws, a valid file
     writeFileSync(file, JSON.stringify({ compact: { enabled: "yes" } }));
     assert.throws(() => readConfig(file), /compact\.enabled/);
     writeFileSync(file, "{");
-    assert.throws(() => readConfig(file));
+    assert.throws(() => readConfig(file), (error: Error) => error.message.includes(file) && /not valid JSON/.test(error.message));
+    assert.throws(() => writeEnabled(file, "compact", true), /not valid JSON/);
 
-    const config = { compact: { enabled: true, model: "openai/gpt-5" } };
-    writeConfig(file, config);
-    assert.deepEqual(readConfig(file), config);
+    // Only compact.enabled changes: the model, a key this version does not know, and the file's mode stay.
+    writeFileSync(file, JSON.stringify({ other: { x: 1 }, compact: { enabled: false, model: "openai/gpt-5", note: "n" } }), { mode: 0o640 });
+    chmodSync(file, 0o640);
+    writeEnabled(file, "compact", true);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: { x: 1 }, compact: { enabled: true, model: "openai/gpt-5", note: "n" } });
+    assert.equal(statSync(file).mode & 0o777, 0o640);
     assert.equal(readFileSync(file, "utf8").endsWith("}\n"), true);
+    rmSync(file);
+    writeEnabled(file, "compact", true);
+    assert.deepEqual(readConfig(file), { compact: { enabled: true } });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -233,9 +240,9 @@ test("a config behind a symlink is read with its BOM and written through the lin
   writeFileSync(realCfg, `\uFEFF${JSON.stringify({ compact: { enabled: true } })}`);
   symlinkSync(realCfg, linkCfg);
   assert.deepEqual(readConfig(linkCfg), { compact: { enabled: true } });
-  writeConfig(linkCfg, { compact: { enabled: true, model: "p/m" } });
+  writeEnabled(linkCfg, "compact", false);
   assert.equal(lstatSync(linkCfg).isSymbolicLink(), true);
-  assert.equal(readConfig(realCfg).compact.model, "p/m");
+  assert.equal(readConfig(realCfg).compact.enabled, false);
 });
 
 test("an unclosed <summary> keeps what was written", () => {

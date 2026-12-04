@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { DynamicBorder, getAgentDir, getSettingsListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { registerCompact } from "./compact.ts";
-import { CONFIG_FILE, FEATURES, defaults, readConfig, writeConfig, type Config } from "./config.ts";
+import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, type Config } from "./config.ts";
 
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
 
@@ -35,7 +35,7 @@ export default function (pi: ExtensionAPI) {
           if (!reload()) { list.updateValue(id, value === "on" ? "off" : "on"); ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); tui.requestRender(); return; }
           const before = config;
           config = { ...config, [id]: { ...config[id as keyof Config], enabled: value === "on" } };
-          try { writeConfig(configFile(), config); } catch (error) { config = before; list.updateValue(id, before[id as keyof Config].enabled ? "on" : "off"); ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+          try { writeEnabled(configFile(), id as keyof Config, value === "on"); } catch (error) { config = before; list.updateValue(id, before[id as keyof Config].enabled ? "on" : "off"); ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
           tui.requestRender();
         }, () => done());
         return {
