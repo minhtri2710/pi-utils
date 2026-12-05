@@ -6,10 +6,11 @@ const STORE_LIMIT = 262144;
 
 export const CODEMODE_GUIDELINES: string[] = [
   "Look up a tool before calling it: use searchTools(query), describeNamespace(name) or ALL_TOOLS to get the exact name and arguments. MCP tools are flat: tools.mcp__<server>__<tool>.",
-  "Verify a path exists (find or grep) before you read it; do not guess file names.",
+  "When unsure a path exists, find it (find or grep) first instead of guessing file names.",
   `Use store() only for small state (at most ${STORE_LIMIT} characters per value); keep large data in files or in the script.`,
   "Wrap independent calls in Promise.allSettled so one failure does not discard the other results.",
   "When a script fails, read the error message and change the script to fix it; never retry the same script unchanged.",
+  "read shows at most 2000 lines or 50KB of a file, so its result is not always the whole file: never write it back. Change files with edit, or with node and fs through bash; page with offset and limit to view more.",
 ];
 
 /** Adds the rules to the codemode entry, in place; rules already there are skipped. */

@@ -11,7 +11,7 @@ export const defaults = (): Config => ({ compact: { enabled: false }, codemodeGu
 /** Sub-features listed in /utils; each id is a key of Config with an `enabled` flag. */
 export const FEATURES = [
   { id: "compact", label: "compact", description: "Replace Pi's compaction prompt. Summarizes with compact.model (provider/id) if set, else the session model." },
-  { id: "codemodeGuide", label: "codemode-guide", description: "Add rules to the codemode tool's prompt guidelines: look up tool names, verify paths, keep store() small, isolate calls, fix errors." },
+  { id: "codemodeGuide", label: "codemode-guide", description: "Add rules to the codemode tool's prompt guidelines: look up tool names, verify paths, keep store() small, isolate calls, fix errors, never write back a truncated read." },
 ] as const satisfies ReadonlyArray<{ id: keyof Config; label: string; description: string }>;
 
 const MODEL = /^[^/\s]+\/\S+$/;
