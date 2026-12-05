@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { DynamicBorder, getAgentDir, getSettingsListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { registerCodemodeGuide, registerWorkerCodemodeGuide } from "./codemode-guide.ts";
 import { registerCompact } from "./compact.ts";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, type Config } from "./config.ts";
 
@@ -17,9 +18,18 @@ export default function (pi: ExtensionAPI) {
     return loadError === undefined;
   }
 
-  pi.on("session_start", async (_event, ctx) => { reload((message, level) => ctx.ui.notify(message, level)); });
+  // Registered at load, and again by each session start: a shutdown that is no reload withdraws the guide.
+  let unregisterGuide: (() => void) | undefined;
+  const offerGuide = () => { unregisterGuide ??= registerWorkerCodemodeGuide(() => { reload(); return config.codemodeGuide.enabled; }); };
+
+  pi.on("session_start", async (_event, ctx) => { offerGuide(); reload((message, level) => ctx.ui.notify(message, level)); });
+  pi.on("session_shutdown", async (event) => {
+    if (event.reason !== "reload") { unregisterGuide?.(); unregisterGuide = undefined; }
+  });
 
   registerCompact(pi, (ctx) => { reload((message, level) => ctx.ui.notify(message, level)); return config; });
+  registerCodemodeGuide(pi, (ctx) => { reload(ctx && ((message, level) => ctx.ui.notify(message, level))); return config; });
+  offerGuide();
 
   pi.registerCommand("utils", {
     description: "Turn pi-utils features on or off",

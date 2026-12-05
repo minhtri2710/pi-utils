@@ -1,7 +1,7 @@
 {
   "name": "pi-utils",
   "version": "1.0.0",
-  "description": "Pi extension: shared utilities with per-feature toggles in /utils. First feature: compact, which replaces Pi's compaction prompt.",
+  "description": "Pi extension: shared utilities with per-feature toggles in /utils. Features: compact, which replaces Pi's compaction prompt, and codemode-guide, which adds usage rules to the codemode tool.",
   "type": "module",
   "keywords": [
     "pi-package"

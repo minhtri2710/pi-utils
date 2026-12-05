@@ -56,7 +56,7 @@ test("readConfig: missing file is the defaults, a bad model throws, a valid file
   const dir = mkdtempSync(join(tmpdir(), "pi-utils-test-"));
   try {
     const file = join(dir, "pi-utils.json");
-    assert.deepEqual(readConfig(file), { compact: { enabled: false } });
+    assert.deepEqual(readConfig(file), { compact: { enabled: false }, codemodeGuide: { enabled: false } });
 
     writeFileSync(file, JSON.stringify({ compact: { enabled: true, model: "not-a-key" } }));
     assert.throws(() => readConfig(file), /compact\.model/);
@@ -75,7 +75,7 @@ test("readConfig: missing file is the defaults, a bad model throws, a valid file
     assert.equal(readFileSync(file, "utf8").endsWith("}\n"), true);
     rmSync(file);
     writeEnabled(file, "compact", true);
-    assert.deepEqual(readConfig(file), { compact: { enabled: true } });
+    assert.deepEqual(readConfig(file), { compact: { enabled: true }, codemodeGuide: { enabled: false } });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -239,7 +239,7 @@ test("a config behind a symlink is read with its BOM and written through the lin
   const linkCfg = join(dir, "link.json");
   writeFileSync(realCfg, `\uFEFF${JSON.stringify({ compact: { enabled: true } })}`);
   symlinkSync(realCfg, linkCfg);
-  assert.deepEqual(readConfig(linkCfg), { compact: { enabled: true } });
+  assert.deepEqual(readConfig(linkCfg), { compact: { enabled: true }, codemodeGuide: { enabled: false } });
   writeEnabled(linkCfg, "compact", false);
   assert.equal(lstatSync(linkCfg).isSymbolicLink(), true);
   assert.equal(readConfig(realCfg).compact.enabled, false);

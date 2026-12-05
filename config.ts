@@ -5,12 +5,13 @@ import { dirname } from "node:path";
 export const CONFIG_FILE = "pi-utils.json";
 
 /** `model` is "provider/id"; unset means the session's own model. */
-export type Config = { compact: { enabled: boolean; model?: string } };
-export const defaults = (): Config => ({ compact: { enabled: false } });
+export type Config = { compact: { enabled: boolean; model?: string }; codemodeGuide: { enabled: boolean } };
+export const defaults = (): Config => ({ compact: { enabled: false }, codemodeGuide: { enabled: false } });
 
 /** Sub-features listed in /utils; each id is a key of Config with an `enabled` flag. */
 export const FEATURES = [
   { id: "compact", label: "compact", description: "Replace Pi's compaction prompt. Summarizes with compact.model (provider/id) if set, else the session model." },
+  { id: "codemodeGuide", label: "codemode-guide", description: "Add rules to the codemode tool's prompt guidelines: look up tool names, verify paths, keep store() small, isolate calls, fix errors." },
 ] as const satisfies ReadonlyArray<{ id: keyof Config; label: string; description: string }>;
 
 const MODEL = /^[^/\s]+\/\S+$/;
@@ -31,13 +32,25 @@ export function readConfig(file: string): Config {
     throw error;
   }
   const parsed = parseObject(text, file);
-  const compact = (parsed as { compact?: unknown }).compact;
-  if (compact === undefined) return defaults();
-  if (!compact || typeof compact !== "object" || Array.isArray(compact)) throw new Error(`compact in ${file} must be an object`);
-  const { enabled, model } = compact as { enabled?: unknown; model?: unknown };
-  if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`compact.enabled in ${file} must be true or false`);
-  if (model !== undefined && (typeof model !== "string" || !MODEL.test(model))) throw new Error(`compact.model in ${file} must be "provider/id"`);
-  return { compact: { enabled: enabled ?? false, ...(model !== undefined ? { model } : {}) } };
+  const { compact, codemodeGuide } = parsed as { compact?: unknown; codemodeGuide?: unknown };
+  const result = defaults();
+  if (compact !== undefined) {
+    const { enabled, model } = featureObject(compact, "compact", file) as { enabled?: unknown; model?: unknown };
+    if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`compact.enabled in ${file} must be true or false`);
+    if (model !== undefined && (typeof model !== "string" || !MODEL.test(model))) throw new Error(`compact.model in ${file} must be "provider/id"`);
+    result.compact = { enabled: enabled ?? false, ...(model !== undefined ? { model } : {}) };
+  }
+  if (codemodeGuide !== undefined) {
+    const { enabled } = featureObject(codemodeGuide, "codemodeGuide", file) as { enabled?: unknown };
+    if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`codemodeGuide.enabled in ${file} must be true or false`);
+    result.codemodeGuide = { enabled: enabled ?? false };
+  }
+  return result;
+}
+
+function featureObject(value: unknown, key: string, file: string): object {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${key} in ${file} must be an object`);
+  return value;
 }
 
 /**

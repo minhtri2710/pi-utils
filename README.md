@@ -16,6 +16,18 @@ Replaces Pi's compaction prompt, for `/compact` and automatic compaction. It hoo
 - Overflow recovery is the exception: Pi never retries a cancelled one, so the turn would stop over the context window. There a failure shows a warning and Pi's own compaction runs instead.
 - If another extension also handles compaction (for example pi-vcc) and its handler runs after this one, its result replaces this one — the last handler wins. A warning then names the winner; turn one of the two off.
 
+### codemode-guide
+
+Adds rules to the `codemode` tool's prompt guidelines, so any model uses it more reliably. It hooks `before_agent_start` and appends the rules from `CODEMODE_GUIDELINES` in `codemode-guide.ts` to `systemPromptOptions.toolGuidelines.codemode`. Pi renders them only while the codemode tool is selected.
+
+- Look up a tool before calling it: `searchTools`, `describeNamespace` or `ALL_TOOLS`. MCP tools are flat: `tools.mcp__<server>__<tool>`.
+- Verify a path exists before reading it.
+- Keep `store()` for small state (at most 262144 characters per value).
+- Isolate independent calls with `Promise.allSettled`.
+- Fix a failing script from its error message instead of retrying it unchanged.
+
+The rules also reach durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) that have code mode on. pi-utils adds a worker extension, `workers.ext.pi-utils-codemode-guide`, to pi-durable-shared's worker extension registry; its prompt section renders the rules only while the worker is offered the `codemode` tool. The same `/utils` switch controls it. A worker already running picks it up when its runtime is next opened.
+
 ## pi-utils.json
 
 ```json
@@ -23,6 +35,9 @@ Replaces Pi's compaction prompt, for `/compact` and automatic compaction. It hoo
   "compact": {
     "enabled": true,
     "model": "provider/id"
+  },
+  "codemodeGuide": {
+    "enabled": true
   }
 }
 ```
