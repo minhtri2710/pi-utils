@@ -3,6 +3,7 @@ import { DynamicBorder, getAgentDir, getSettingsListTheme, type ExtensionAPI, ty
 import { SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { registerCodemodeGuide, registerWorkerCodemodeGuide } from "./codemode-guide.ts";
 import { registerCompact } from "./compact.ts";
+import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, type Config } from "./config.ts";
 
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
@@ -20,15 +21,20 @@ export default function (pi: ExtensionAPI) {
 
   // Registered at load, and again by each session start: a shutdown that is no reload withdraws the guide.
   let unregisterGuide: (() => void) | undefined;
-  const offerGuide = () => { unregisterGuide ??= registerWorkerCodemodeGuide(() => { reload(); return config.codemodeGuide.enabled; }); };
+  let unregisterReadGuard: (() => void) | undefined;
+  const offerGuide = () => {
+    unregisterGuide ??= registerWorkerCodemodeGuide(() => { reload(); return config.codemodeGuide.enabled; });
+    unregisterReadGuard ??= registerWorkerReadGuard();
+  };
 
   pi.on("session_start", async (_event, ctx) => { offerGuide(); reload((message, level) => ctx.ui.notify(message, level)); });
   pi.on("session_shutdown", async (event) => {
-    if (event.reason !== "reload") { unregisterGuide?.(); unregisterGuide = undefined; }
+    if (event.reason !== "reload") { unregisterGuide?.(); unregisterGuide = undefined; unregisterReadGuard?.(); unregisterReadGuard = undefined; }
   });
 
   registerCompact(pi, (ctx) => { reload((message, level) => ctx.ui.notify(message, level)); return config; });
   registerCodemodeGuide(pi, (ctx) => { reload(ctx && ((message, level) => ctx.ui.notify(message, level))); return config; });
+  registerReadGuard(pi);
   offerGuide();
 
   pi.registerCommand("utils", {

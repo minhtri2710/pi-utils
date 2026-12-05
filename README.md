@@ -29,6 +29,14 @@ Adds rules to the `codemode` tool's prompt guidelines, so any model uses it more
 
 The rules also reach durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) that have code mode on. pi-utils adds a worker extension, `workers.ext.pi-utils-codemode-guide`, to pi-durable-shared's worker extension registry; its prompt section renders the rules only while the worker is offered the `codemode` tool. The same `/utils` switch controls it. A worker already running picks it up when its runtime is next opened.
 
+### read guard
+
+Always on, with no switch in `/utils`. A `read` shows at most 2000 lines or 50KB of a file. A codemode script that took that text for the whole file and wrote it back with `write` would cut the file. So when a script's call to `read` comes back truncated, pi-utils turns it into an error that names the file and the limit, and the script's call rejects instead of resolving with the cut text.
+
+It applies in the Pi session (a `tool_result` handler) and in durable workers (the worker extension `workers.ext.pi-utils-read-guard`, an `afterTool` hook on nested calls). It applies only to `read` calls made from a script: a `read` the model makes itself, and a `read` that is not truncated, are left alone.
+
+To change a file from a script, use `edit`, or `node` with `fs` through `bash`. To view more of a file, page with `offset` and `limit`.
+
 ## pi-utils.json
 
 ```json

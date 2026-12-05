@@ -7,6 +7,9 @@
     "pi-package"
   ],
   "license": "MIT",
+  "dependencies": {
+    "@earendil-works/pi-durable": "1.8.0"
+  },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",

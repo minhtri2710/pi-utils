@@ -22,7 +22,7 @@ export function addCodemodeGuidelines(toolGuidelines: Record<string, string[]>) 
 type Tool = { name: string };
 type SectionInput = { agent: { tools: Tool[] } };
 type Section = { key: string; render: (input: SectionInput, context?: unknown) => string | undefined };
-type WorkerExtension = { name: string; sections: Section[] };
+export type WorkerExtension = { name: string; sections?: readonly Section[]; hooks?: readonly unknown[] };
 
 const WORKER_EXTENSIONS = Symbol.for("pi-durable-shared.worker-extensions");
 const WORKER_EXTENSION_NAME = "workers.ext.pi-utils-codemode-guide";
@@ -43,12 +43,16 @@ export function registerCodemodeGuide(pi: ExtensionAPI, getConfig: (ctx?: Extens
   });
 }
 
-/** Puts the guide into the registry of worker extensions, keeping the other entries. Returns a function that removes the entry, unless another object has replaced it since. */
-export function registerWorkerCodemodeGuide(enabled: () => boolean) {
-  // shortcut: the Symbol key and the "workers.ext." prefix are pi-durable-shared internals; switch to registerWorkerExtension if pi-utils ever depends on pi-durable-shared.
+/** Puts an extension into the registry of worker extensions, keeping the other entries. Returns a function that removes the entry, unless another object has replaced it since. */
+export function registerWorkerExtension(extension: WorkerExtension) {
+  // shortcut: the Symbol key and the "workers.ext." prefix are pi-durable-shared internals; switch to its registerWorkerExtension if pi-utils ever depends on pi-durable-shared.
   const g = globalThis as Record<symbol, unknown>;
   const registry = (g[WORKER_EXTENSIONS] ??= new Map<string, WorkerExtension>()) as Map<string, WorkerExtension>;
-  const extension = { name: WORKER_EXTENSION_NAME, sections: [codemodeGuideSection(enabled)] };
-  registry.set(WORKER_EXTENSION_NAME, extension);
-  return () => { if (registry.get(WORKER_EXTENSION_NAME) === extension) registry.delete(WORKER_EXTENSION_NAME); };
+  registry.set(extension.name, extension);
+  return () => { if (registry.get(extension.name) === extension) registry.delete(extension.name); };
+}
+
+/** Puts the guide into the registry of worker extensions. */
+export function registerWorkerCodemodeGuide(enabled: () => boolean) {
+  return registerWorkerExtension({ name: WORKER_EXTENSION_NAME, sections: [codemodeGuideSection(enabled)] });
 }
