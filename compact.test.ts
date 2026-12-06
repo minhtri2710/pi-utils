@@ -113,7 +113,7 @@ test("a pi-utils.json edited after session_start is used by compaction and /util
   notes.length = 0;
   const outcome = await event("session_before_compact", { reason: "manual", signal: new AbortController().signal, preparation: {}, branchEntries: [] }, ctx);
   assert.deepEqual(outcome, { cancel: true });
-  assert.match(notes.join("\n"), /model openai\/gpt-5 is not registered/);
+  assert.match(notes.join("\n"), /Model is unknown or unauthenticated: openai\/gpt-5/);
   notes.length = 0;
   await command("utils", "", ctx);
   assert.deepEqual(notes, []);

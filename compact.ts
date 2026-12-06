@@ -1,4 +1,5 @@
 import { retryAssistantCall, uuidv7, type AssistantMessage, type Message, type RetryPolicy } from "@earendil-works/pi-ai";
+import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { convertToLlm, serializeConversation, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Config } from "./config.ts";
 
@@ -182,10 +183,11 @@ export function overrideNotice(ours: string | undefined, entry: { summary: unkno
 /** What a failed summary returns: cancel, except in overflow recovery, where Pi's own compaction must run. */
 export const failure = (reason: "manual" | "threshold" | "overflow") => (reason === "overflow" ? undefined : { cancel: true });
 
-function resolveModel(ctx: ExtensionContext, key: string | undefined) {
+/** The configured model, or the session's own when none is configured; a configured one must be registered and have credentials. */
+function summaryModel(ctx: ExtensionContext, key: string | undefined) {
   if (!key) return ctx.model;
-  const slash = key.indexOf("/");
-  return ctx.modelRegistry.find(key.slice(0, slash), key.slice(slash + 1));
+  const { provider, modelId } = resolveModel(ctx.modelRegistry, key);
+  return ctx.modelRegistry.find(provider, modelId)!;
 }
 
 /**
@@ -209,15 +211,16 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
       ctx.ui.notify(`pi-utils compact: ${message}${fallback ? "" : "; Pi's own compaction runs instead"}`, fallback ? "error" : "warning");
       return fallback;
     };
-    const model = resolveModel(ctx, key);
-    if (!model) return fail(key ? `model ${key} is not registered` : "no model is selected");
+    let model;
+    try { model = summaryModel(ctx, key); } catch (error) { return fail((error as Error).message); }
+    if (!model) return fail("no model is selected");
     // One record per response: a retried attempt is recorded when its retry is scheduled, and an abort during the backoff returns that same usage again.
     const recorded = new WeakSet<object>();
     const recordDiscardedUsage = (response: { provider?: string; model?: string; usage?: unknown }) => {
       if (!response.usage || recorded.has(response.usage as object)) return;
       recorded.add(response.usage as object);
       try {
-        (pi as { appendUsage?: ExtensionAPI["appendUsage"] }).appendUsage?.({
+        pi.appendUsage({
           kind: "compaction",
           provider: response.provider ?? model.provider,
           model: response.model ?? model.id,
