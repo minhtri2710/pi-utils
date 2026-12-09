@@ -1,5 +1,5 @@
 import { isReadToolResult, type ExtensionAPI, type ToolResultEvent } from "@earendil-works/pi-coding-agent";
-import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
+import { defineExtension, hook, ToolTask, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { registerWorkerExtension } from "@minhtri2710/pi-durable-shared/worker-extensions";
 
 /** What a script gets instead of a truncated read: an error, so the cut text is never taken for the whole file. */
@@ -33,7 +33,7 @@ export function createReadGuardExtension() {
 
 /** Offers the worker guard to durable workers; always on. Returns the function that withdraws it. */
 export function registerWorkerReadGuard() {
-  return registerWorkerExtension(createReadGuardExtension() as never);
+  return registerWorkerExtension(createReadGuardExtension() as Extension<ToolRegistration>);
 }
 
 /** Always on: a script that writes a truncated read back over its file would destroy the rest of it. */
