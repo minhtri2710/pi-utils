@@ -190,15 +190,15 @@ function summaryModel(ctx: ExtensionContext, key: string | undefined) {
   return ctx.modelRegistry.find(provider, modelId)!;
 }
 
+/** Pi's retry defaults (settings-defaults.js), for a settings file that sets none. */
+const RETRY_DEFAULTS = { enabled: true, maxRetries: 3, baseDelayMs: 2000 };
+
 /**
  * Replaces Pi's summarizer while compact is enabled. A failure cancels the compaction, because Pi runs its own
  * prompt whenever a handler returns nothing (and swallows thrown errors), so falling through would hide the failure.
  * Overflow recovery is the exception: Pi never retries a cancelled one and the turn would die over the window,
  * so there a failure falls through to Pi's own compaction, with a warning.
  */
-/** Pi's retry defaults (settings-defaults.js), for a settings file that sets none. */
-const RETRY_DEFAULTS = { enabled: true, maxRetries: 3, baseDelayMs: 2000 };
-
 export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionContext) => Config) {
   /** The summary our handler last returned, so session_compact can tell whether it survived. */
   let ours: string | undefined;

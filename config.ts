@@ -15,7 +15,6 @@ export const FEATURES = [
 
 const isModel = (spec: string) => !/\s/.test(spec) && parseModel(spec) !== undefined;
 
-/** The file's JSON object; a parse error names the file, so the user knows which one to fix. */
 /** A missing file is the defaults; anything malformed throws, so a bad file is never overwritten. */
 export function readConfig(file: string): Config {
   const parsed = readJsonObject(file);
