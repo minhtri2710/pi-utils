@@ -20,7 +20,7 @@ Replaces Pi's compaction prompt, for `/compact` and automatic compaction. It hoo
 
 Adds rules to the `codemode` tool's prompt guidelines, so any model uses it more reliably. It hooks `before_agent_start` and appends the rules from `CODEMODE_GUIDELINES` in `codemode-guide.ts` to `systemPromptOptions.toolGuidelines.codemode`. Pi renders them only while the codemode tool is selected.
 
-- Look up a tool before calling it: `searchTools`, `describeNamespace` or `ALL_TOOLS`. MCP tools are flat: `tools.mcp__<server>__<tool>`.
+- Look up APIs before first use with `await api(...)`: a namespace, tool names, or `{ query, namespace? }`, in one call. MCP tools are flat: `tools.mcp__<server>__<tool>`.
 - When unsure a path exists, find it first instead of guessing.
 - Keep `store()` for small state (at most 262144 characters per value).
 - Isolate independent calls with `Promise.allSettled`.

@@ -7,7 +7,7 @@ import type { Config } from "./config.ts";
 const STORE_LIMIT = 262144;
 
 export const CODEMODE_GUIDELINES: string[] = [
-  "Look up a tool before calling it: use searchTools(query), describeNamespace(name) or ALL_TOOLS to get the exact name and arguments. MCP tools are flat: tools.mcp__<server>__<tool>.",
+  "Look up APIs before first use with await api(...): a namespace, tool names, or { query, namespace? }, everything you need in one call. MCP tools are flat: tools.mcp__<server>__<tool>.",
   "When unsure a path exists, find it (find or grep) first instead of guessing file names.",
   `Use store() only for small state (at most ${STORE_LIMIT} characters per value); keep large data in files or in the script.`,
   "Wrap independent calls in Promise.allSettled so one failure does not discard the other results.",
