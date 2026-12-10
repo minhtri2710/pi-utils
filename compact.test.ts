@@ -85,7 +85,7 @@ let settings: Record<string, unknown> = {};
 const load = async () => {
   const { default: extension } = await import("./index.ts");
   const handlers: Record<string, unknown> = {}, commands: Record<string, unknown> = {};
-  const api = { getSettings: () => settings, on: (name: string, handler: unknown) => { handlers[name] = handler; return () => {}; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; } } as unknown as ExtensionAPI;
+  const api = { getSettings: () => settings, registerTool: () => {}, on: (name: string, handler: unknown) => { handlers[name] = handler; return () => {}; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; } } as unknown as ExtensionAPI;
   const invoke = (registration: Record<string, unknown>, name: string, args: unknown[]) => {
     const value = registration[name];
     const handler = value && typeof value === "object" && "handler" in value ? value.handler : value;
@@ -259,7 +259,7 @@ async function compactWith(t: { after(fn: () => void): void }, answers: unknown[
   const usages: unknown[] = [], notes: string[] = [], prompts: string[] = [];
   const { default: utils } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  utils({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, getSettings: () => settings, appendUsage: (u: unknown) => { usages.push(u); } } as never);
+  utils({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerTool: () => {}, getSettings: () => settings, appendUsage: (u: unknown) => { usages.push(u); } } as never);
   const ctx: any = {
     ui: { notify: (msg: string) => notes.push(msg) },
     model: { id: "m", provider: "p", reasoning: false },

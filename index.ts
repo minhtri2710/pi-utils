@@ -3,6 +3,7 @@ import { DynamicBorder, getAgentDir, getSettingsListTheme, type ExtensionAPI, ty
 import { SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { registerCodemodeGuide, registerWorkerCodemodeGuide } from "./codemode-guide.ts";
 import { registerCompact } from "./compact.ts";
+import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, type Config } from "./config.ts";
 
@@ -27,7 +28,7 @@ export default function (pi: ExtensionAPI) {
     unregisterReadGuard ??= registerWorkerReadGuard();
   };
 
-  pi.on("session_start", async (_event, ctx) => { offerGuide(); reload((message, level) => ctx.ui.notify(message, level)); });
+  pi.on("session_start", async (_event, ctx) => { offerGuide(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
   pi.on("session_shutdown", async (event) => {
     if (event.reason !== "reload") { unregisterGuide?.(); unregisterGuide = undefined; unregisterReadGuard?.(); unregisterReadGuard = undefined; }
   });

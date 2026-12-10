@@ -37,6 +37,10 @@ It applies in the Pi session (a `tool_result` handler) and in durable workers (t
 
 To change a file from a script, use `edit`, or `node` with `fs` through `bash`. To view more of a file, page with `offset` and `limit`.
 
+### read description
+
+Always on, with no switch in `/utils`. Devin's content filter rejects a system prompt that holds Pi's `read` description, which the codemode section repeats. pi-utils overrides `read` at each session start with Pi's own definition and changes only the first sentence of its description, to the wording `readDescription` in pi-durable-shared gives. Durable workers get the same wording from pi-durable-shared's worker coding tools.
+
 ## pi-utils.json
 
 ```json
