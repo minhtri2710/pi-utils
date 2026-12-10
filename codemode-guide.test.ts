@@ -23,11 +23,11 @@ test("readConfig: codemodeGuide loads alone, defaults off beside compact, and a 
   }
 });
 
-test("the first rule sends the model to api() for lookups, in each form Pi 1.9 accepts, and keeps the flat MCP name", () => {
-  const [lookup] = CODEMODE_GUIDELINES;
-  assert.match(lookup!, /await api\(\.\.\.\)/);
-  assert.match(lookup!, /a namespace, tool names, or \{ query, namespace\? \}/);
-  assert.match(lookup!, /tools\.mcp__<server>__<tool>/);
+test("the first rule gives the flat MCP name and how Pi 1.9 maps a server name to a tools identifier", () => {
+  const [mcp] = CODEMODE_GUIDELINES;
+  assert.match(mcp!, /tools\.mcp__<server>__<tool>/);
+  assert.match(mcp!, /not valid in a JavaScript identifier replaced by _/);
+  assert.match(mcp!, /mcp__dev-radius__search is tools\.mcp__dev_radius__search/);
 });
 
 test("addCodemodeGuidelines adds the rules to codemode only and is idempotent", () => {
