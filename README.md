@@ -27,7 +27,7 @@ Adds rules to the `codemode` tool's prompt guidelines, so any model uses it more
 - Fix a failing script from its error message instead of retrying it unchanged.
 - `read` shows at most 2000 lines or 50KB, so never write its result back; change files with `edit`, or with `node` and `fs` through `bash`, and page with `offset` and `limit`.
 
-The rules also reach durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) that have code mode on. pi-utils adds a worker extension, `workers.ext.pi-utils-codemode-guide`, to pi-durable-shared's worker extension registry; its prompt section renders the rules only while the worker is offered the `codemode` tool. The same `/utils` switch controls it. A worker already running picks it up when its runtime is next opened.
+The rules also reach durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) that have code mode on. pi-utils adds a worker extension, `workers.ext.pi-utils-codemode-guide`, to pi-durable-shared's worker extension registry; its prompt section renders the rules only while the worker is offered the `codemode` tool. The same `/utils` switch controls it. A worker already running picks it up when its runtime is next opened. This extension and the read guard's are withdrawn when the session shuts down; on `/reload` they stay registered for 5 seconds, so the reloaded instance's registration replaces them without a gap, and when the reload disabled pi-utils, they are withdrawn once that time passes.
 
 ### read guard
 
