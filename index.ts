@@ -8,6 +8,8 @@ import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, type Config } from "./config.ts";
 
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
+/** How long after a reload this instance's worker extensions stay registered: a next instance replaces them sooner; none does when the reload disabled pi-utils. */
+export const RELOAD_GRACE_MS = 5_000;
 
 export default function (pi: ExtensionAPI) {
   let config: Config = defaults();
@@ -20,17 +22,23 @@ export default function (pi: ExtensionAPI) {
     return loadError === undefined;
   }
 
-  // Registered at load, and again by each session start: a shutdown that is no reload withdraws the guide.
+  // Registered at load, and again by each session start: a shutdown that is no reload withdraws the guide. A reload withdraws
+  // it after RELOAD_GRACE_MS, which leaves a next instance's registration in place and removes it when the reload disabled pi-utils.
   let unregisterGuide: (() => void) | undefined;
   let unregisterReadGuard: (() => void) | undefined;
+  let withdrawTimer: ReturnType<typeof setTimeout> | undefined;
+  const withdrawGuide = () => { clearTimeout(withdrawTimer); withdrawTimer = undefined; unregisterGuide?.(); unregisterGuide = undefined; unregisterReadGuard?.(); unregisterReadGuard = undefined; };
   const offerGuide = () => {
+    clearTimeout(withdrawTimer);
+    withdrawTimer = undefined;
     unregisterGuide ??= registerWorkerCodemodeGuide(() => { reload(); return config.codemodeGuide.enabled; });
     unregisterReadGuard ??= registerWorkerReadGuard();
   };
 
   pi.on("session_start", async (_event, ctx) => { offerGuide(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
   pi.on("session_shutdown", async (event) => {
-    if (event.reason !== "reload") { unregisterGuide?.(); unregisterGuide = undefined; unregisterReadGuard?.(); unregisterReadGuard = undefined; }
+    if (event.reason !== "reload") withdrawGuide();
+    else { clearTimeout(withdrawTimer); withdrawTimer = setTimeout(withdrawGuide, RELOAD_GRACE_MS); withdrawTimer.unref?.(); }
   });
 
   registerCompact(pi, (ctx) => { reload((message, level) => ctx.ui.notify(message, level)); return config; });
