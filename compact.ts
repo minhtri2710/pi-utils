@@ -203,6 +203,8 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
   /** The summary our handler last returned, so session_compact can tell whether it survived. */
   let ours: string | undefined;
   pi.on("session_before_compact", async (event, ctx) => {
+    // A compaction that ended with neither session_compact nor session_compact_failed (Pi found no saved entry) must not leave its summary to the next one.
+    ours = undefined;
     const { enabled, model: key } = getConfig(ctx).compact;
     if (!enabled) return;
     const { preparation, branchEntries, customInstructions, signal } = event;

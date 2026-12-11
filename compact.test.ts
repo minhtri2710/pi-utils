@@ -207,6 +207,25 @@ test("compaction handlers save successes, cancel failures, and fall back on over
   await event("session_compact_failed", {}, ctx);
 });
 
+test("a summary whose compaction ended without session_compact does not make a later compaction look overridden", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-utils-agent-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, "pi-utils.json"), JSON.stringify({ compact: { enabled: true } }));
+  const { event } = await load();
+  const notes: string[] = [];
+  const response = fauxAssistantMessage("<summary>ours</summary>");
+  const ctx = { ui: { notify: (message: string) => notes.push(message) }, model: { id: "fixture", provider: "fixture", reasoning: false }, modelRegistry: { find: () => undefined, streamSimple: () => ({ result: async () => response }) } };
+  const compaction = () => ({ reason: "manual", signal: new AbortController().signal, preparation: { messagesToSummarize: [], turnPrefixMessages: [], firstKeptEntryId: "e", tokensBefore: 1, fileOps: ops([]) }, branchEntries: [] });
+  assert.ok(await event("session_before_compact", compaction(), ctx));
+  // Pi saved nothing it could find, so neither session_compact nor session_compact_failed came; then compact is turned off.
+  writeFileSync(join(dir, "pi-utils.json"), JSON.stringify({ compact: { enabled: false } }));
+  assert.equal(await event("session_before_compact", compaction(), ctx), undefined);
+  await event("session_compact", { compactionEntry: { summary: "pi's own", details: {} }, fromExtension: false }, ctx);
+  assert.deepEqual(notes, []);
+});
+
 test("a compaction aborted by the user cancels quietly, whatever the model call threw", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pi-utils-agent-"));
   const prior = process.env.PI_CODING_AGENT_DIR;
