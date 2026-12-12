@@ -23,7 +23,7 @@ test("readConfig: codemodeGuide loads alone, defaults off beside compact, and a 
   }
 });
 
-test("the first rule gives the flat MCP name and how Pi 1.9 maps a server name to a tools identifier", () => {
+test("the first rule gives the flat MCP name and how Pi 1.10.0 maps a server name to a tools identifier", () => {
   const [mcp] = CODEMODE_GUIDELINES;
   assert.match(mcp!, /tools\.mcp__<server>__<tool>/);
   assert.match(mcp!, /not valid in a JavaScript identifier replaced by _/);

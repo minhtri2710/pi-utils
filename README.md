@@ -20,7 +20,7 @@ Replaces Pi's compaction prompt, for `/compact` and automatic compaction. It hoo
 
 Adds rules to the `codemode` tool's prompt guidelines, so any model uses it more reliably. It hooks `before_agent_start` and appends the rules from `CODEMODE_GUIDELINES` in `codemode-guide.ts` to `systemPromptOptions.toolGuidelines.codemode`. Pi renders them only while the codemode tool is selected.
 
-- MCP tools are flat: `tools.mcp__<server>__<tool>`, with each character not valid in a JavaScript identifier replaced by `_` (`mcp__dev-radius__search` is `tools.mcp__dev_radius__search`). Looking up APIs with `api()` is already in Pi 1.9's codemode description, so it is not repeated here.
+- MCP tools are flat: `tools.mcp__<server>__<tool>`, with each character not valid in a JavaScript identifier replaced by `_` (`mcp__dev-radius__search` is `tools.mcp__dev_radius__search`). Looking up APIs with `api()` is already in Pi 1.10.0's codemode description, so it is not repeated here.
 - When unsure a path exists, find it first instead of guessing.
 - Keep `store()` for small state (at most 262144 characters per value).
 - Isolate independent calls with `Promise.allSettled`.
