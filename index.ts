@@ -7,6 +7,7 @@ import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
 import { formatLevelsPrompt, parseLevels, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, writeLevel, type Config, type FeatureId } from "./config.ts";
+import { entryText, LevelEditor, levelValue, type LevelEdit } from "./level-editor.ts";
 
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
 /** How long after a reload this instance's worker extensions stay registered: a next instance replaces them sooner; none does when the reload disabled pi-utils. */
@@ -15,7 +16,7 @@ const LEVELS_USAGE = "/utils levels | /utils level <easy|medium|hard> add <provi
 
 /** The levels as lines for /utils: each level with its models in order, or that none is set. */
 export function levelsSummary(levels: LevelsConfig): string[] {
-  return TASK_LEVELS.map((level) => `${level}: ${levels[level]?.length ? levels[level]!.map((entry) => entry.thinking ? `${entry.model} (${entry.thinking})` : entry.model).join(", ") : "not set"}`);
+  return TASK_LEVELS.map((level) => `${level}: ${levels[level]?.length ? levels[level]!.map(entryText).join(", ") : "not set"}`);
 }
 
 /**
@@ -105,11 +106,27 @@ export default function (pi: ExtensionAPI) {
       if (ctx.mode !== "tui") { ctx.ui.notify("/utils needs interactive Pi", "warning"); return; }
       if (!reload()) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return; }
       const hint = `Saved to ${configFile()}. Set compact.model there ("provider/id") to summarize with another model.`;
-      const levelsHint = ["Task difficulty levels:", ...levelsSummary(config.levels).map((line) => `  ${line}`), `Set with ${LEVELS_USAGE}`];
+      const levelsHint = `Levels can also be set with ${LEVELS_USAGE}`;
+      // An edit applies to the level as the file holds it now; a file that no longer loads is never overwritten, and a failed write shows the file's state.
+      const saveLevel = (level: TaskLevel, edit: LevelEdit) => {
+        if (!reload()) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return undefined; }
+        try { writeLevel(configFile(), level, edit(config.levels[level] ?? [])); } catch (error) { ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+        if (!reload()) { ctx.ui.notify(`pi-utils: ${loadError}`, "error"); return undefined; }
+        return config.levels[level] ?? [];
+      };
       await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
         const border = new DynamicBorder((text) => theme.fg("border", text));
-        const items = FEATURES.map((feature) => ({ id: feature.id, label: feature.label, description: feature.description, currentValue: config[feature.id].enabled ? "on" : "off", values: ["off", "on"] }));
-        const list = new SettingsList(items, Math.max(3, items.length), getSettingsListTheme(), (id, value) => {
+        const items = [
+          ...FEATURES.map((feature) => ({ id: feature.id, label: feature.label, description: feature.description, currentValue: config[feature.id].enabled ? "on" : "off", values: ["off", "on"] })),
+          ...TASK_LEVELS.map((level) => ({
+            id: level, label: `level ${level}`, currentValue: levelValue(config.levels[level]),
+            description: `Models for ${level} tasks, in order of preference: delegation uses the first one available. Enter to edit.`,
+            submenu: (_current: string, close: (value?: string) => void) => new LevelEditor(level, config.levels[level] ?? [], ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), close),
+          })),
+        ];
+        const list = new SettingsList(items, items.length, getSettingsListTheme(), (id, value) => {
+          // A level row's value only reports its editor's saves.
+          if ((TASK_LEVELS as readonly string[]).includes(id)) { tui.requestRender(); return; }
           // The file may have changed since the list opened: the toggle is applied to what it holds now.
           if (!reload()) { list.updateValue(id, value === "on" ? "off" : "on"); ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); tui.requestRender(); return; }
           const before = config;
@@ -121,7 +138,7 @@ export default function (pi: ExtensionAPI) {
           handleInput: (data: string) => list.handleInput(data),
           render: (width: number) => {
             const [line] = border.render(width);
-            return [line, truncateToWidth("Pi utils", width), ...wrapTextWithAnsi(hint, width), "", ...list.render(width), "", ...levelsHint.flatMap((text) => wrapTextWithAnsi(text, width)), line];
+            return [line, truncateToWidth("Pi utils", width), ...wrapTextWithAnsi(hint, width), "", ...list.render(width), "", ...wrapTextWithAnsi(levelsHint, width), line];
           },
           invalidate: () => list.invalidate(),
         };

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import utils, { RELOAD_GRACE_MS } from "./index.ts";
 
@@ -66,3 +68,52 @@ test("levels: /utils level edits only levels in pi-utils.json, and the prompt ge
   assert.match(notes.at(-1)!, /fix .* first/);
   assert.deepEqual(onDisk(), { levels: { hard: "a/x" } }, "a malformed file is never overwritten");
 });
+
+test("levels: the /utils level editor saves each change to levels.<level> only, and never overwrites a malformed file", async (t) => {
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "pi-utils-editor-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; rmSync(dir, { recursive: true, force: true }); });
+  initTheme();
+  const file = join(dir, "pi-utils.json");
+  const onDisk = () => JSON.parse(readFileSync(file, "utf8"));
+  const kept = { compact: { enabled: true, note: "kept" }, levels: { hard: [{ model: "a/old" }] } };
+  writeFileSync(file, JSON.stringify(kept));
+  const commands: Record<string, any> = {};
+  utils({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerTool: () => {} } as never);
+  const notes: string[] = [];
+  let view: { handleInput(data: string): void; render(width: number): string[] } | undefined;
+  const ctx = {
+    mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: Function) => { view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, {}, () => {}); } },
+    modelRegistry: { getAvailable: () => [{ provider: "a", id: "big" }, { provider: "a", id: "small" }] },
+  };
+  await commands.utils.handler("", ctx);
+  const keys = (...data: string[]) => { for (const item of data) view!.handleInput(item); };
+  const [down, enter, escape, shiftUp] = ["\x1b[B", "\r", "\x1b", "\x1b[1;2A"];
+  const easy = () => onDisk().levels?.easy;
+
+  keys(down, down, enter);
+  keys("a", "small", enter);
+  keys("a", enter);
+  assert.deepEqual(easy(), [{ model: "a/small" }, { model: "a/big" }], "the picker leaves out a/small, so the next pick is a/big");
+  keys(shiftUp);
+  assert.deepEqual(easy(), [{ model: "a/big" }, { model: "a/small" }]);
+  keys("t", "t", "t");
+  assert.deepEqual(easy(), [{ model: "a/big", thinking: "low" }, { model: "a/small" }]);
+  assert.deepEqual({ ...onDisk(), levels: { hard: onDisk().levels.hard } }, kept, "other keys and levels are kept");
+  writeFileSync(file, "{bad");
+  keys("d");
+  assert.equal(readFileSync(file, "utf8"), "{bad", "a malformed file is never overwritten");
+  assert.match(notes.at(-1)!, /fix .* first/);
+  writeFileSync(file, JSON.stringify({ ...kept, levels: { ...kept.levels, easy: [{ model: "a/big", thinking: "low" }, { model: "a/small" }] } }));
+  keys("d");
+  assert.deepEqual(easy(), [{ model: "a/small" }]);
+  keys("d");
+  assert.deepEqual(onDisk(), kept, "removing the last model deletes the level");
+  keys(escape);
+  assert.match(stripTerminalSequences(view!.render(80).join("\n")), /level easy\s+not set/, "the row shows the saved level");
+});
+

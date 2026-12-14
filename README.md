@@ -49,7 +49,15 @@ No switch: nothing is set until you add a model. `levels` gives each difficulty 
 - `/utils level <easy|medium|hard> add <provider/id> [thinking]` appends a model (adding one already there updates its thinking and keeps its place).
 - `/utils level <level> remove <provider/id>` and `/utils level <level> clear`.
 
-The `/utils` screen lists them under the switches.
+The `/utils` screen lists them under the switches, as rows `level easy`, `level medium` and `level hard`, each showing its first model and how many follow. Enter on a row opens that level's editor, which saves each change at once:
+
+- `up`/`down` select a model; `shift+up`/`shift+down` move it in the order.
+- `a` adds a model: type to search the available models, Enter adds it at the end, Escape goes back.
+- `d` or `delete` removes the selected model; removing the last one unsets the level.
+- `t` cycles its thinking: the default, then `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+- `escape` returns to the list.
+
+A saved model that is no longer available stays listed, marked `(not available)`.
 
 ## pi-utils.json
 
