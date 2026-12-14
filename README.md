@@ -41,6 +41,16 @@ To change a file from a script, use `edit`, or `node` with `fs` through `bash`. 
 
 Always on, with no switch in `/utils`. Devin's content filter rejects a system prompt that holds Pi's `read` description, which the codemode section repeats. pi-utils overrides `read` at each session start with Pi's own definition and changes only the first sentence of its description, to the wording `readDescription` in pi-durable-shared gives. Durable workers get the same wording from pi-durable-shared's worker coding tools.
 
+### task difficulty levels
+
+No switch: nothing is set until you add a model. `levels` gives each difficulty (`easy`, `medium`, `hard`) its models in order of preference. While at least one level has a model, a `model_levels` prompt section lists them, and the delegation tools (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) accept a `level`: they use its first model that is known and has credentials, and fall back to their default when the level is unset or none is available. A model named explicitly always wins over a level.
+
+- `/utils levels` shows them.
+- `/utils level <easy|medium|hard> add <provider/id> [thinking]` appends a model (adding one already there updates its thinking and keeps its place).
+- `/utils level <level> remove <provider/id>` and `/utils level <level> clear`.
+
+The `/utils` screen lists them under the switches.
+
 ## pi-utils.json
 
 ```json
@@ -51,6 +61,9 @@ Always on, with no switch in `/utils`. Devin's content filter rejects a system p
   },
   "codemodeGuide": {
     "enabled": true
+  },
+  "levels": {
+    "hard": [{ "model": "provider/id", "thinking": "high" }, { "model": "provider/other" }]
   }
 }
 ```

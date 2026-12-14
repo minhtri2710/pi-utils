@@ -5,11 +5,40 @@ import { registerCodemodeGuide, registerWorkerCodemodeGuide } from "./codemode-g
 import { registerCompact } from "./compact.ts";
 import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
-import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, type Config } from "./config.ts";
+import { formatLevelsPrompt, parseLevels, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, writeLevel, type Config, type FeatureId } from "./config.ts";
 
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
 /** How long after a reload this instance's worker extensions stay registered: a next instance replaces them sooner; none does when the reload disabled pi-utils. */
 export const RELOAD_GRACE_MS = 5_000;
+const LEVELS_USAGE = "/utils levels | /utils level <easy|medium|hard> add <provider/id> [thinking] | remove <provider/id> | clear";
+
+/** The levels as lines for /utils: each level with its models in order, or that none is set. */
+export function levelsSummary(levels: LevelsConfig): string[] {
+  return TASK_LEVELS.map((level) => `${level}: ${levels[level]?.length ? levels[level]!.map((entry) => entry.thinking ? `${entry.model} (${entry.thinking})` : entry.model).join(", ") : "not set"}`);
+}
+
+/**
+ * Applies `/utils level <level> add|remove|clear ...` to `levels` and returns the level and its new list; the model must be one the registry
+ * knows (its auth is checked only when a level is used), and the entry is checked as pi-utils.json is.
+ */
+export function editLevel(levels: LevelsConfig, args: string[], known: (provider: string, id: string) => boolean, file: string) {
+  const [level, action, model, thinking, ...rest] = args;
+  if (!(TASK_LEVELS as readonly string[]).includes(level ?? "") || rest.length) throw new Error(`Use ${LEVELS_USAGE}`);
+  const current = levels[level as TaskLevel] ?? [];
+  if (action === "clear" && model === undefined) return { level: level as TaskLevel, entries: [] };
+  if (action === "remove" && model !== undefined && thinking === undefined) {
+    if (!current.some((entry) => entry.model === model)) throw new Error(`${model} is not in level ${level}`);
+    return { level: level as TaskLevel, entries: current.filter((entry) => entry.model !== model) };
+  }
+  if (action !== "add" || model === undefined) throw new Error(`Use ${LEVELS_USAGE}`);
+  const [entry] = parseLevels({ [level!]: [{ model, ...(thinking !== undefined ? { thinking } : {}) }] }, "the command")[level as TaskLevel]!;
+  const slash = model.indexOf("/");
+  if (!known(model.slice(0, slash), model.slice(slash + 1))) throw new Error(`Unknown model ${model}; it is not written to ${file}`);
+  // Adding a model already in the level updates its thinking and keeps its place in the order.
+  const at = current.findIndex((item) => item.model === model);
+  return { level: level as TaskLevel, entries: at < 0 ? [...current, entry!] : current.map((item, index) => index === at ? entry! : item) };
+}
 
 export default function (pi: ExtensionAPI) {
   let config: Config = defaults();
@@ -46,12 +75,37 @@ export default function (pi: ExtensionAPI) {
   registerReadGuard(pi);
   offerGuide();
 
+  // Only while a level has a model: an unset config adds no section and no tokens.
+  pi.on("before_agent_start", async (event) => {
+    reload();
+    const section = formatLevelsPrompt(config.levels);
+    if (section) event.systemPromptOptions.sections.model_levels = section;
+  });
+
   pi.registerCommand("utils", {
-    description: "Turn pi-utils features on or off",
-    handler: async (_args, ctx) => {
+    description: "Turn pi-utils features on or off, and set the task difficulty levels' models",
+    handler: async (args, ctx) => {
+      const words = args.trim().split(/\s+/).filter(Boolean);
+      if (words[0] === "levels" && words.length === 1) {
+        if (!reload()) { ctx.ui.notify(`pi-utils: ${loadError}`, "error"); return; }
+        ctx.ui.notify([`Task difficulty levels (${configFile()}):`, ...levelsSummary(config.levels), `Set with ${LEVELS_USAGE}`].join("\n"), "info");
+        return;
+      }
+      if (words[0] === "level") {
+        if (!reload()) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return; }
+        try {
+          const { level, entries } = editLevel(config.levels, words.slice(1), (provider, id) => ctx.modelRegistry.find(provider, id) !== undefined, configFile());
+          writeLevel(configFile(), level, entries);
+          reload();
+          ctx.ui.notify(`pi-utils: ${levelsSummary(config.levels)[TASK_LEVELS.indexOf(level)]}`, "info");
+        } catch (error) { ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+        return;
+      }
+      if (words.length) { ctx.ui.notify(`Use /utils, or ${LEVELS_USAGE}`, "warning"); return; }
       if (ctx.mode !== "tui") { ctx.ui.notify("/utils needs interactive Pi", "warning"); return; }
       if (!reload()) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return; }
       const hint = `Saved to ${configFile()}. Set compact.model there ("provider/id") to summarize with another model.`;
+      const levelsHint = ["Task difficulty levels:", ...levelsSummary(config.levels).map((line) => `  ${line}`), `Set with ${LEVELS_USAGE}`];
       await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
         const border = new DynamicBorder((text) => theme.fg("border", text));
         const items = FEATURES.map((feature) => ({ id: feature.id, label: feature.label, description: feature.description, currentValue: config[feature.id].enabled ? "on" : "off", values: ["off", "on"] }));
@@ -59,15 +113,15 @@ export default function (pi: ExtensionAPI) {
           // The file may have changed since the list opened: the toggle is applied to what it holds now.
           if (!reload()) { list.updateValue(id, value === "on" ? "off" : "on"); ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); tui.requestRender(); return; }
           const before = config;
-          config = { ...config, [id]: { ...config[id as keyof Config], enabled: value === "on" } };
-          try { writeEnabled(configFile(), id as keyof Config, value === "on"); } catch (error) { config = before; list.updateValue(id, before[id as keyof Config].enabled ? "on" : "off"); ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+          config = { ...config, [id]: { ...config[id as FeatureId], enabled: value === "on" } };
+          try { writeEnabled(configFile(), id as FeatureId, value === "on"); } catch (error) { config = before; list.updateValue(id, before[id as FeatureId].enabled ? "on" : "off"); ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
           tui.requestRender();
         }, () => done());
         return {
           handleInput: (data: string) => list.handleInput(data),
           render: (width: number) => {
             const [line] = border.render(width);
-            return [line, truncateToWidth("Pi utils", width), ...wrapTextWithAnsi(hint, width), "", ...list.render(width), line];
+            return [line, truncateToWidth("Pi utils", width), ...wrapTextWithAnsi(hint, width), "", ...list.render(width), "", ...levelsHint.flatMap((text) => wrapTextWithAnsi(text, width)), line];
           },
           invalidate: () => list.invalidate(),
         };

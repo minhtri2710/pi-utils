@@ -11,7 +11,7 @@ test("readConfig: codemodeGuide loads alone, defaults off beside compact, and a 
   try {
     const file = join(dir, "pi-utils.json");
     writeFileSync(file, JSON.stringify({ codemodeGuide: { enabled: true } }));
-    assert.deepEqual(readConfig(file), { compact: { enabled: false }, codemodeGuide: { enabled: true } });
+    assert.deepEqual(readConfig(file), { compact: { enabled: false }, codemodeGuide: { enabled: true }, levels: {} });
     writeFileSync(file, JSON.stringify({ compact: { enabled: true } }));
     assert.equal(readConfig(file).codemodeGuide.enabled, false);
     writeFileSync(file, JSON.stringify({ codemodeGuide: { enabled: "yes" } }));

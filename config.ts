@@ -1,17 +1,19 @@
 import { readJsonObject, updateJsonObject } from "@minhtri2710/pi-durable-shared/config-file";
+import { parseLevels, type LevelEntry, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 
 export const CONFIG_FILE = "pi-utils.json";
 
-/** `model` is "provider/id"; unset means the session's own model. */
-export type Config = { compact: { enabled: boolean; model?: string }; codemodeGuide: { enabled: boolean } };
-export const defaults = (): Config => ({ compact: { enabled: false }, codemodeGuide: { enabled: false } });
+/** `model` is "provider/id"; unset means the session's own model. `levels` are the task difficulty levels the delegation tools read; none by default. */
+export type Config = { compact: { enabled: boolean; model?: string }; codemodeGuide: { enabled: boolean }; levels: LevelsConfig };
+export type FeatureId = "compact" | "codemodeGuide";
+export const defaults = (): Config => ({ compact: { enabled: false }, codemodeGuide: { enabled: false }, levels: {} });
 
 /** Sub-features listed in /utils; each id is a key of Config with an `enabled` flag. */
 export const FEATURES = [
   { id: "compact", label: "compact", description: "Replace Pi's compaction prompt. Summarizes with compact.model (provider/id) if set, else the session model." },
   { id: "codemodeGuide", label: "codemode-guide", description: "Add rules to the codemode tool's prompt guidelines: name MCP tools, verify paths, keep store() small, isolate calls, fix errors, never write back a truncated read." },
-] as const satisfies ReadonlyArray<{ id: keyof Config; label: string; description: string }>;
+] as const satisfies ReadonlyArray<{ id: FeatureId; label: string; description: string }>;
 
 const isModel = (spec: string) => !/\s/.test(spec) && parseModel(spec) !== undefined;
 
@@ -19,8 +21,9 @@ const isModel = (spec: string) => !/\s/.test(spec) && parseModel(spec) !== undef
 export function readConfig(file: string): Config {
   const parsed = readJsonObject(file);
   if (!parsed) return defaults();
-  const { compact, codemodeGuide } = parsed as { compact?: unknown; codemodeGuide?: unknown };
+  const { compact, codemodeGuide, levels } = parsed as { compact?: unknown; codemodeGuide?: unknown; levels?: unknown };
   const result = defaults();
+  result.levels = parseLevels(levels, file);
   if (compact !== undefined) {
     const { enabled, model } = featureObject(compact, "compact", file) as { enabled?: unknown; model?: unknown };
     if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`compact.enabled in ${file} must be true or false`);
@@ -41,9 +44,18 @@ function featureObject(value: unknown, key: string, file: string): object {
 }
 
 /** Turns one feature on or off in the file: its parsed content is written back with only `<id>.enabled` changed, so keys this version does not know stay. */
-export function writeEnabled(file: string, id: keyof Config, enabled: boolean) {
+export function writeEnabled(file: string, id: FeatureId, enabled: boolean) {
   updateJsonObject(file, (raw) => {
     const feature = raw[id];
     raw[id] = { ...(feature && typeof feature === "object" && !Array.isArray(feature) ? feature : {}), enabled };
+  });
+}
+
+/** Sets one level's models in the file, only `levels.<level>` changing; an empty list removes the level, and the last one removes `levels`. */
+export function writeLevel(file: string, level: TaskLevel, entries: LevelEntry[]) {
+  updateJsonObject(file, (raw) => {
+    const levels = raw.levels && typeof raw.levels === "object" && !Array.isArray(raw.levels) ? { ...(raw.levels as Record<string, unknown>) } : {};
+    if (entries.length) levels[level] = entries; else delete levels[level];
+    if (Object.keys(levels).length) raw.levels = levels; else delete raw.levels;
   });
 }
