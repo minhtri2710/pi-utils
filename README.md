@@ -43,7 +43,7 @@ Always on, with no switch in `/utils`. Devin's content filter rejects a system p
 
 ### task difficulty levels
 
-No switch: nothing is set until you add a model. `levels` gives each difficulty (`easy`, `medium`, `hard`) its models in order of preference. While at least one level has a model, a `model_levels` prompt section lists them, and the delegation tools (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) accept a `level`: they use its first model that is known and has credentials, and fall back to their default when the level is unset or none is available. A model named explicitly always wins over a level.
+No switch: nothing is set until you add a model. `levels` gives each difficulty (`easy`, `medium`, `hard`) its models in order of preference. While at least one level has a model, a `model_levels` prompt section lists them (pi-utils alone sets it), and the delegation tools (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) accept a `level`: they use its first model that is known and has credentials, and fall back to their default when the level is unset or none is available. A model named explicitly always wins over a level. Those extensions read the levels from pi-utils while it is loaded (it registers itself as the process-wide levels provider, and withdraws on shutdown, or 5 seconds after a /reload that drops it); without pi-utils they ignore levels and never read `pi-utils.json`.
 
 - `/utils levels` shows them.
 - `/utils level <easy|medium|hard> add <provider/id> [thinking]` appends a model (adding one already there updates its thinking and keeps its place).

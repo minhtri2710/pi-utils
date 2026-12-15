@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { readLevels } from "@minhtri2710/pi-durable-shared/levels";
 import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import utils, { RELOAD_GRACE_MS } from "./index.ts";
 
@@ -67,6 +68,25 @@ test("levels: /utils level edits only levels in pi-utils.json, and the prompt ge
   await run("level hard add a/big");
   assert.match(notes.at(-1)!, /fix .* first/);
   assert.deepEqual(onDisk(), { levels: { hard: "a/x" } }, "a malformed file is never overwritten");
+});
+
+test("levels: while pi-utils is loaded readLevels() is its levels, follows /utils level edits, and is empty after a shutdown that is no reload", async (t) => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "pi-utils-provider-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, "pi-utils.json"), JSON.stringify({ levels: { easy: [{ model: "a/small" }] } }));
+  const handlers: Record<string, Function> = {}, commands: Record<string, any> = {};
+  utils({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerTool: () => {} } as never);
+  const ctx = { mode: "tui", ui: { notify: () => {} }, modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) } };
+  assert.deepEqual(readLevels(), { easy: [{ model: "a/small" }] });
+  await commands.utils.handler("level hard add a/big high", ctx);
+  assert.deepEqual(readLevels(), { easy: [{ model: "a/small" }], hard: [{ model: "a/big", thinking: "high" }] });
+  await handlers.session_shutdown!({ type: "session_shutdown", reason: "quit" });
+  assert.deepEqual(readLevels(), {}, "pi-utils is gone, so no extension sees levels");
 });
 
 test("levels: the /utils level editor saves each change to levels.<level> only, and never overwrites a malformed file", async (t) => {

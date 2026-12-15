@@ -5,12 +5,12 @@ import { registerCodemodeGuide, registerWorkerCodemodeGuide } from "./codemode-g
 import { registerCompact } from "./compact.ts";
 import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
-import { formatLevelsPrompt, parseLevels, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { formatLevelsPrompt, parseLevels, registerLevelsProvider, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, writeLevel, type Config, type FeatureId } from "./config.ts";
 import { entryText, LevelEditor, levelValue, type LevelEdit } from "./level-editor.ts";
 
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
-/** How long after a reload this instance's worker extensions stay registered: a next instance replaces them sooner; none does when the reload disabled pi-utils. */
+/** How long after a reload this instance's worker extensions and levels provider stay registered: a next instance replaces them sooner; none does when the reload disabled pi-utils. */
 export const RELOAD_GRACE_MS = 5_000;
 const LEVELS_USAGE = "/utils levels | /utils level <easy|medium|hard> add <provider/id> [thinking] | remove <provider/id> | clear";
 
@@ -52,17 +52,26 @@ export default function (pi: ExtensionAPI) {
     return loadError === undefined;
   }
 
-  // Registered at load, and again by each session start: a shutdown that is no reload withdraws the guide. A reload withdraws
-  // it after RELOAD_GRACE_MS, which leaves a next instance's registration in place and removes it when the reload disabled pi-utils.
+  // Registered at load, and again by each session start: a shutdown that is no reload withdraws the worker guides and the
+  // levels provider. A reload withdraws them after RELOAD_GRACE_MS, which leaves a next instance's registration in place and
+  // removes them when the reload disabled pi-utils, so other extensions see levels only while pi-utils is loaded.
   let unregisterGuide: (() => void) | undefined;
   let unregisterReadGuard: (() => void) | undefined;
+  let unregisterLevels: (() => void) | undefined;
   let withdrawTimer: ReturnType<typeof setTimeout> | undefined;
-  const withdrawGuide = () => { clearTimeout(withdrawTimer); withdrawTimer = undefined; unregisterGuide?.(); unregisterGuide = undefined; unregisterReadGuard?.(); unregisterReadGuard = undefined; };
+  const withdrawGuide = () => {
+    clearTimeout(withdrawTimer);
+    withdrawTimer = undefined;
+    unregisterGuide?.(); unregisterGuide = undefined;
+    unregisterReadGuard?.(); unregisterReadGuard = undefined;
+    unregisterLevels?.(); unregisterLevels = undefined;
+  };
   const offerGuide = () => {
     clearTimeout(withdrawTimer);
     withdrawTimer = undefined;
     unregisterGuide ??= registerWorkerCodemodeGuide(() => { reload(); return config.codemodeGuide.enabled; });
     unregisterReadGuard ??= registerWorkerReadGuard();
+    unregisterLevels ??= registerLevelsProvider(() => { reload(); return config.levels; });
   };
 
   pi.on("session_start", async (_event, ctx) => { offerGuide(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
