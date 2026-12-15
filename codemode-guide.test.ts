@@ -11,7 +11,7 @@ test("readConfig: codemodeGuide loads alone, defaults off beside compact, and a 
   try {
     const file = join(dir, "pi-utils.json");
     writeFileSync(file, JSON.stringify({ codemodeGuide: { enabled: true } }));
-    assert.deepEqual(readConfig(file), { compact: { enabled: false }, codemodeGuide: { enabled: true }, levels: {} });
+    assert.deepEqual(readConfig(file), { compact: { enabled: false }, codemodeGuide: { enabled: true }, modelFallback: { enabled: true }, levels: {} });
     writeFileSync(file, JSON.stringify({ compact: { enabled: true } }));
     assert.equal(readConfig(file).codemodeGuide.enabled, false);
     writeFileSync(file, JSON.stringify({ codemodeGuide: { enabled: "yes" } }));
@@ -28,6 +28,14 @@ test("the first rule gives the flat MCP name and how Pi 1.10.0 maps a server nam
   assert.match(mcp!, /tools\.mcp__<server>__<tool>/);
   assert.match(mcp!, /not valid in a JavaScript identifier replaced by _/);
   assert.match(mcp!, /mcp__dev-radius__search is tools\.mcp__dev_radius__search/);
+});
+
+test("a rule names the sandbox's missing setTimeout and the safe ways to pass multiline text", () => {
+  const rule = CODEMODE_GUIDELINES.find((item) => item.includes("setTimeout"));
+  assert.ok(rule, "a rule on setTimeout");
+  assert.match(rule, /sleep through bash/);
+  assert.match(rule, /tools\.write/);
+  assert.match(rule, /<<'EOF'/);
 });
 
 test("addCodemodeGuidelines adds the rules to codemode only and is idempotent", () => {

@@ -13,6 +13,7 @@ export const CODEMODE_GUIDELINES: string[] = [
   "Wrap independent calls in Promise.allSettled so one failure does not discard the other results.",
   "When a script fails, read the error message and change the script to fix it; never retry the same script unchanged.",
   "read shows at most 2000 lines or 50KB of a file, so its result is not always the whole file: never write it back. Change files with edit, or with node and fs through bash; page with offset and limit to view more.",
+  "The sandbox has no setTimeout: to wait, run sleep through bash. For multiline text, backticks or complex regex, use tools.write or a single-quoted heredoc (<<'EOF') instead of inlining it in a shell string.",
 ];
 
 /** Adds the rules to the codemode entry, in place; rules already there are skipped. */

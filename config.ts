@@ -5,14 +5,15 @@ import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 export const CONFIG_FILE = "pi-utils.json";
 
 /** `model` is "provider/id"; unset means the session's own model. `levels` are the task difficulty levels the delegation tools read; none by default. */
-export type Config = { compact: { enabled: boolean; model?: string }; codemodeGuide: { enabled: boolean }; levels: LevelsConfig };
-export type FeatureId = "compact" | "codemodeGuide";
-export const defaults = (): Config => ({ compact: { enabled: false }, codemodeGuide: { enabled: false }, levels: {} });
+export type Config = { compact: { enabled: boolean; model?: string }; codemodeGuide: { enabled: boolean }; modelFallback: { enabled: boolean }; levels: LevelsConfig };
+export type FeatureId = "compact" | "codemodeGuide" | "modelFallback";
+export const defaults = (): Config => ({ compact: { enabled: false }, codemodeGuide: { enabled: false }, modelFallback: { enabled: true }, levels: {} });
 
 /** Sub-features listed in /utils; each id is a key of Config with an `enabled` flag. */
 export const FEATURES = [
   { id: "compact", label: "compact", description: "Replace Pi's compaction prompt. Summarizes with compact.model (provider/id) if set, else the session model." },
   { id: "codemodeGuide", label: "codemode-guide", description: "Add rules to the codemode tool's prompt guidelines: name MCP tools, verify paths, keep store() small, isolate calls, fix errors, never write back a truncated read." },
+  { id: "modelFallback", label: "model-fallback", description: "When a turn fails on a transient model error (rate limit, quota, overload, 5xx, connection), switch to the next available model of the levels listing the current one and run the turn again. On by default." },
 ] as const satisfies ReadonlyArray<{ id: FeatureId; label: string; description: string }>;
 
 const isModel = (spec: string) => !/\s/.test(spec) && parseModel(spec) !== undefined;
@@ -21,7 +22,7 @@ const isModel = (spec: string) => !/\s/.test(spec) && parseModel(spec) !== undef
 export function readConfig(file: string): Config {
   const parsed = readJsonObject(file);
   if (!parsed) return defaults();
-  const { compact, codemodeGuide, levels } = parsed as { compact?: unknown; codemodeGuide?: unknown; levels?: unknown };
+  const { compact, codemodeGuide, modelFallback, levels } = parsed as { compact?: unknown; codemodeGuide?: unknown; modelFallback?: unknown; levels?: unknown };
   const result = defaults();
   result.levels = parseLevels(levels, file);
   if (compact !== undefined) {
@@ -34,6 +35,11 @@ export function readConfig(file: string): Config {
     const { enabled } = featureObject(codemodeGuide, "codemodeGuide", file) as { enabled?: unknown };
     if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`codemodeGuide.enabled in ${file} must be true or false`);
     result.codemodeGuide = { enabled: enabled ?? false };
+  }
+  if (modelFallback !== undefined) {
+    const { enabled } = featureObject(modelFallback, "modelFallback", file) as { enabled?: unknown };
+    if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`modelFallback.enabled in ${file} must be true or false`);
+    result.modelFallback = { enabled: enabled ?? true };
   }
   return result;
 }

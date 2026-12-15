@@ -1,6 +1,6 @@
 # pi-utils
 
-One Pi extension for small utilities, each with its own on/off switch. Run `/utils` to toggle them. The choices are saved in `<agent dir>/pi-utils.json` (usually `~/.pi/agent/pi-utils.json`). Every feature starts off.
+One Pi extension for small utilities, each with its own on/off switch. Run `/utils` to toggle them. The choices are saved in `<agent dir>/pi-utils.json` (usually `~/.pi/agent/pi-utils.json`). Every feature starts off, except model-fallback.
 
 ## Features
 
@@ -28,6 +28,20 @@ Adds rules to the `codemode` tool's prompt guidelines, so any model uses it more
 - `read` shows at most 2000 lines or 50KB, so never write its result back; change files with `edit`, or with `node` and `fs` through `bash`, and page with `offset` and `limit`.
 
 The rules also reach durable workers (pi-swarm, pi-teamwork, the pi-orchestrator executor) that have code mode on. pi-utils adds a worker extension, `workers.ext.pi-utils-codemode-guide`, to pi-durable-shared's worker extension registry; its prompt section renders the rules only while the worker is offered the `codemode` tool. The same `/utils` switch controls it. A worker already running picks it up when its runtime is next opened. This extension and the read guard's are withdrawn when the session shuts down; on `/reload` they stay registered for 5 seconds, so the reloaded instance's registration replaces them without a gap, and when the reload disabled pi-utils, they are withdrawn once that time passes.
+
+### model-fallback
+
+On by default; turn it off in `/utils` or with `"modelFallback": { "enabled": false }`. It acts only when the session's model is listed in a task difficulty level (see below), so with no levels it does nothing.
+
+Pi retries a failed request on the same model and then stops. When a run in the main session still ends on a model error that is transient (`isTransientModelError` in pi-durable-shared: rate limit, 429, 5xx, 529, overloaded, connection failures, or a cooldown, quota or usage limit; not an abort, 400, 401, 403 or an auth error), pi-utils switches the session to the next model of the levels that list the current one, in their configured order, skipping models without credentials and models already tried (`fallbackModel`), with that entry's thinking level when it has one. A notice names the old and new model and the error. It then runs the failed turn again on the new model: in `agent_before_settle` it omits the failed answer from the model context (a `context_edit` entry; the transcript keeps it) and requests one continuation.
+
+- With no model left, the error stays and a notice lists the models tried.
+- The tried models are forgotten on each new user input and after a turn that completes.
+- One user input switches models at most 8 times, so a run on which every model keeps failing still ends.
+- An aborted run (Escape) never switches.
+- The switch is a normal model change: it is recorded in the session and stays after the run.
+
+Plans that pi-orchestrator runs in the main session are covered by this. Durable workers (pi-teamwork, pi-workflow, pi-swarm, the pi-orchestrator executor) do their own fallback with the same functions.
 
 ### read guard
 
@@ -68,6 +82,9 @@ A saved model that is no longer available stays listed, marked `(not available)`
     "model": "provider/id"
   },
   "codemodeGuide": {
+    "enabled": true
+  },
+  "modelFallback": {
     "enabled": true
   },
   "levels": {
