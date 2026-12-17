@@ -39,9 +39,10 @@ Pi retries a failed request on the same model and then stops. When a run in the 
 - The tried models are forgotten on each new user input and after a turn that completes.
 - One user input switches models at most 8 times, so a run on which every model keeps failing still ends.
 - An aborted run (Escape) never switches.
-- The switch is a normal model change: it is recorded in the session and stays after the run.
+- The switch is a normal model change: it is recorded in the session and stays after the run. The failed model is passed over for 30 minutes, then picked again in its turn.
+- Each switch, and running out of models, leaves a hidden note in the session (custom message `pi-model-fallback`, not shown in the chat), such as `[model fallback] main session: p/a failed (429 …); continuing on p/b. p/a is skipped for 30 minutes.` The continued run reads it in place of the failed answer.
 
-Plans that pi-orchestrator runs in the main session are covered by this. Durable workers (pi-teamwork, pi-workflow, pi-swarm, the pi-orchestrator executor) do their own fallback with the same functions.
+Plans that pi-orchestrator runs in the main session are covered by this. Durable workers (pi-teamwork, pi-workflow, pi-swarm, the pi-orchestrator executor) do their own fallback with the same functions and report each switch for the session that delegated the work; pi-utils adds the same hidden note there, naming the worker, after the current turn and without starting one.
 
 ### read guard
 

@@ -82,9 +82,10 @@ export default function (pi: ExtensionAPI) {
   const markMain = (ctx: ExtensionContext) => { if (running && ctx.model) markModelBusy(mainKey(ctx), `${ctx.model.provider}/${ctx.model.id}`); };
   const clearMain = (ctx?: ExtensionContext) => { running = false; if (ctx?.sessionManager) clearModelBusy(mainKey(ctx)); };
 
-  pi.on("session_start", async (_event, ctx) => { offerGuide(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
+  pi.on("session_start", async (_event, ctx) => { fallback.listen(() => ctx.sessionManager.getSessionId()); offerGuide(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
   pi.on("session_shutdown", async (event, ctx?: ExtensionContext) => {
     clearMain(ctx);
+    fallback.stop();
     if (event.reason !== "reload") withdrawGuide();
     else { clearTimeout(withdrawTimer); withdrawTimer = setTimeout(withdrawGuide, RELOAD_GRACE_MS); withdrawTimer.unref?.(); }
   });
@@ -92,7 +93,7 @@ export default function (pi: ExtensionAPI) {
   registerCompact(pi, (ctx) => { reload((message, level) => ctx.ui.notify(message, level)); return config; });
   registerCodemodeGuide(pi, (ctx) => { reload(ctx && ((message, level) => ctx.ui.notify(message, level))); return config; });
   registerReadGuard(pi);
-  registerModelFallback(pi, () => { reload(); return { enabled: config.modelFallback.enabled, levels: config.levels }; });
+  const fallback = registerModelFallback(pi, () => { reload(); return { enabled: config.modelFallback.enabled, levels: config.levels }; });
   offerGuide();
 
   pi.on("agent_start", async (_event, ctx) => { running = true; markMain(ctx); });

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MAX_FALLBACKS, registerModelFallback } from "./model-fallback.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { reportModelFallback, resetDemotedModels } from "@minhtri2710/pi-durable-shared/levels";
+import { FALLBACK_NOTE, MAX_FALLBACKS, registerModelFallback } from "./model-fallback.ts";
 
 const levels = { medium: [{ model: "p/a" }, { model: "nokey/b" }, { model: "p/c", thinking: "high" as const }], hard: [{ model: "p/c" }, { model: "p/d" }] };
 
@@ -17,6 +23,7 @@ function setup(enabled = true) {
     get model() { return model; },
     modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (m: { provider: string }) => m.provider !== "nokey" },
     ui: { notify: (message: string) => notes.push(message) },
+    sessionManager: { getSessionId: () => "s1" },
   };
   const settle = (error: string | undefined, outcome = "error") => handlers.agent_before_settle!({
     type: "agent_before_settle", outcome, entries: [], continue: false,
@@ -31,13 +38,18 @@ function setup(enabled = true) {
 
 test("a transient error switches to the next usable model of the current one's levels and reruns the failed turn without its answer", async () => {
   const s = setup();
-  assert.deepEqual(await s.settle("429 rate_limit_error: Too many requests"), { entries: [{ type: "context_edit", targetId: "e1", replacement: null }], continue: true });
+  assert.deepEqual(await s.settle("429 rate_limit_error: Too many requests"), { entries: [
+    { type: "context_edit", targetId: "e1", replacement: null },
+    { type: "custom_message", customType: FALLBACK_NOTE, display: false, content: "[model fallback] main session: p/a failed (429 rate_limit_error: Too many requests); continuing on p/c. p/a is skipped for 30 minutes.", details: { sessionId: "s1", worker: "main session", from: "p/a", to: "p/c", reason: "429 rate_limit_error: Too many requests" } },
+  ], continue: true });
   assert.equal(s.current(), "p/c", "nokey/b has no credentials");
   assert.deepEqual(s.thinking, ["high"]);
   assert.match(s.notes.at(-1)!, /p\/a → p\/c \(429 rate_limit_error/);
   assert.ok(await s.settle("insufficient_quota"));
   assert.equal(s.current(), "p/d", "the tried p/a is skipped");
-  assert.equal(await s.settle("503 Service Unavailable"), undefined, "no model left");
+  const ended = await s.settle("503 Service Unavailable");
+  assert.equal(ended.continue, undefined, "no model left: the run settles on its error");
+  assert.deepEqual(ended.entries.map((entry: { content: string }) => entry.content), ["[model fallback] main session: p/d failed (503 Service Unavailable); no other model of its levels is left (tried p/a, p/c, p/d)."]);
   assert.match(s.notes.at(-1)!, /no other model .*tried p\/a, p\/c, p\/d/);
 });
 
@@ -64,9 +76,49 @@ test("a new user input or a completed turn forgets the tried models; one input s
   assert.equal(s.current(), "p/d", "p/a was demoted to the end of its level, so non-demoted p/d is picked first");
   await s.handlers.input!({});
   let switched = 2;
-  while (await s.settle("429")) { switched++; await s.handlers.turn_end!({ outcome: "completed" }); }
+  while ((await s.settle("429")).continue) { switched++; await s.handlers.turn_end!({ outcome: "completed" }); }
   assert.equal(switched, MAX_FALLBACKS + 2, "the input reset the count of switches");
   assert.match(s.notes.at(-1)!, new RegExp(`stopped after ${MAX_FALLBACKS} model switches`));
+});
+
+test("in a real session the switch leaves a hidden note the next model reads, and a worker's switch is noted only in the session that delegated it", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-utils-fallback-session-"));
+  const agentDir = join(directory, "agent");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  resetDemotedModels();
+  t.after(resetDemotedModels);
+  const faux = fauxProvider({ provider: "faux", models: [{ id: "a" }, { id: "b" }] });
+  const sessionLevels = { hard: [{ model: "faux/a" }, { model: "faux/b" }] };
+  // Pi's own retry off: the failed turn settles on its error, where the fallback takes over.
+  const settings = SettingsManager.inMemory({ retry: { enabled: false } });
+  const resourceLoader = new DefaultResourceLoader({ cwd: directory, agentDir, settingsManager: settings, noExtensions: true, noSkills: true, extensionFactories: [(pi) => { const fallback = registerModelFallback(pi, () => ({ enabled: true, levels: sessionLevels })); pi.on("session_start", async (_event, ctx) => fallback.listen(() => ctx.sessionManager.getSessionId())); pi.on("session_shutdown", async () => fallback.stop()); }] });
+  await resourceLoader.reload();
+  const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+  modelRuntime.registerNativeProvider(faux.provider);
+  await modelRuntime.refresh({ allowNetwork: false });
+  const seen: string[] = [];
+  faux.setResponses([
+    fauxAssistantMessage("", { stopReason: "error", errorMessage: "429 rate_limit_error: Too many requests" }),
+    (context, _options, _state, model) => {
+      seen.push(model.id, JSON.stringify(context.messages));
+      return fauxAssistantMessage("done");
+    },
+  ]);
+  const { session } = await createAgentSession({ cwd: directory, agentDir, modelRuntime, model: faux.getModel("a"), thinkingLevel: "off", resourceLoader, sessionManager: SessionManager.inMemory(directory), settingsManager: settings, noTools: "all" });
+  t.after(() => session.dispose());
+  await session.bindExtensions({});
+  await session.prompt("hi");
+  assert.equal(seen[0], "b", "the turn ran again on the next model of the level");
+  assert.match(seen[1]!, /\[model fallback\] main session: faux\/a failed \(429 rate_limit_error: Too many requests\); continuing on faux\/b/);
+  assert.doesNotMatch(seen[1]!, /Too many requests"/, "the failed answer itself is left out");
+  const notes = () => session.sessionManager.getEntries().filter((entry) => entry.type === "custom_message" && entry.customType === FALLBACK_NOTE) as { content: string; display: boolean }[];
+  assert.equal(notes().length, 1);
+  assert.equal(notes()[0]!.display, false);
+  reportModelFallback({ sessionId: "another-session", worker: "swarm builder-1", from: "faux/a", to: "faux/b", reason: "429" });
+  reportModelFallback({ sessionId: session.sessionManager.getSessionId(), worker: "teamwork task 1 (worker)", from: "faux/b", reason: "quota exceeded", tried: ["faux/a", "faux/b"] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(notes().map((entry) => entry.content), [notes()[0]!.content, "[model fallback] teamwork task 1 (worker): faux/b failed (quota exceeded); no other model of its levels is left (tried faux/a, faux/b)."]);
+  assert.equal(faux.getPendingResponseCount(), 0, "a worker's note starts no turn");
 });
 
 test("readConfig: modelFallback is on by default, can be turned off, and a malformed value throws", async (t) => {

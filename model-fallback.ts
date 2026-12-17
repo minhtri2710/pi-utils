@@ -1,5 +1,10 @@
 import type { ExtensionAPI, ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
-import { fallbackModel, isTransientModelError, TASK_LEVELS, type LevelsConfig } from "@minhtri2710/pi-durable-shared/levels";
+import { fallbackModel, formatModelFallback, isTransientModelError, onModelFallback, TASK_LEVELS, type LevelsConfig, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
+
+/** The custom message type of a model switch note: in the session file and the model's context, not shown in the chat. */
+export const FALLBACK_NOTE = "pi-model-fallback";
+const note = (event: ModelFallback) => ({ customType: FALLBACK_NOTE, content: formatModelFallback(event), display: false, details: event });
+const noteEntry = (event: ModelFallback) => ({ type: "custom_message" as const, ...note(event) });
 
 /** Model switches one user input may cause, so a run whose every model keeps failing still ends. */
 export const MAX_FALLBACKS = 8;
@@ -21,9 +26,11 @@ const clip = (text: string, max = 200) => { const line = text.replace(/\s+/g, " 
  * the session to the next usable model of the levels that list the current one (`fallbackModel`) and runs the failed
  * turn again there: the failed answer is omitted from the context and one continuation is requested. Models tried since
  * the last user input or successful turn are skipped; at most MAX_FALLBACKS switches per user input. Off while `enabled` is false.
+ * Each switch, and running out of models, leaves a hidden note (FALLBACK_NOTE) in the session; so does a switch of a worker
+ * this session delegated to (reportModelFallback with its session id), added after the current turn without starting one.
  */
 export function registerModelFallback(pi: ExtensionAPI, getConfig: () => { enabled: boolean; levels: LevelsConfig }) {
-  let attempted: string[] = [], switches = 0;
+  let attempted: string[] = [], switches = 0, stopListening: (() => void) | undefined;
   pi.on("input", async () => { attempted = []; switches = 0; });
   pi.on("turn_end", async (event) => { if (event.outcome === "completed") attempted = []; });
   pi.on("agent_before_settle", async (event, ctx) => {
@@ -35,8 +42,10 @@ export function registerModelFallback(pi: ExtensionAPI, getConfig: () => { enabl
     const current = { provider: ctx.model.provider, modelId: ctx.model.id }, spec = `${current.provider}/${current.modelId}`;
     if (!TASK_LEVELS.some((level) => levels[level]?.some((entry) => entry.model === spec))) return undefined;
     if (!attempted.includes(spec)) attempted.push(spec);
-    const why = clip(failed.error);
-    if (switches >= MAX_FALLBACKS) { ctx.ui.notify(`pi-utils: ${spec} failed (${why}); stopped after ${MAX_FALLBACKS} model switches`, "error"); return undefined; }
+    const why = clip(failed.error), fallback = { sessionId: ctx.sessionManager.getSessionId(), worker: "main session", from: spec, reason: failed.error };
+    // Out of models: the run settles on its error, with the note of what was tried in the session.
+    const stop = (message: string) => { ctx.ui.notify(message, "error"); return { entries: [...event.entries, noteEntry({ ...fallback, tried: [...attempted] })] }; };
+    if (switches >= MAX_FALLBACKS) return stop(`pi-utils: ${spec} failed (${why}); stopped after ${MAX_FALLBACKS} model switches`);
     for (let next = fallbackModel(levels, ctx.modelRegistry, current, attempted); next; next = fallbackModel(levels, ctx.modelRegistry, current, attempted)) {
       attempted.push(next.spec);
       const model = ctx.modelRegistry.find(next.provider, next.modelId);
@@ -44,9 +53,20 @@ export function registerModelFallback(pi: ExtensionAPI, getConfig: () => { enabl
       if (next.thinking) pi.setThinkingLevel(next.thinking);
       switches++;
       ctx.ui.notify(`pi-utils: ${spec} → ${next.spec} (${why})`, "warning");
-      return { entries: [...event.entries, { type: "context_edit" as const, targetId: failed.entryId, replacement: null }], continue: true };
+      // The continued run reads the note in place of the failed answer.
+      return { entries: [...event.entries, { type: "context_edit" as const, targetId: failed.entryId, replacement: null }, noteEntry({ ...fallback, to: next.spec })], continue: true };
     }
-    ctx.ui.notify(`pi-utils: ${spec} failed (${why}); no other model of its levels is left (tried ${attempted.join(", ")})`, "error");
-    return undefined;
+    return stop(`pi-utils: ${spec} failed (${why}); no other model of its levels is left (tried ${attempted.join(", ")})`);
   });
+  return {
+    /** From session start: notes the switches workers of `sessionId()` report. */
+    listen(sessionId: () => string) {
+      stopListening?.();
+      stopListening = onModelFallback((event) => {
+        if (event.sessionId === sessionId()) void Promise.resolve(pi.sendMessage(note(event), { triggerTurn: false })).catch(() => {});
+      });
+    },
+    /** At session shutdown. */
+    stop() { stopListening?.(); stopListening = undefined; },
+  };
 }
