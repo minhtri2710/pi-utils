@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { readLevels } from "@minhtri2710/pi-durable-shared/levels";
+import { modelLoad, readLevels, resetModelLoad } from "@minhtri2710/pi-durable-shared/levels";
 import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import utils, { RELOAD_GRACE_MS } from "./index.ts";
 
@@ -50,7 +50,8 @@ test("levels: /utils level edits only levels in pi-utils.json, and the prompt ge
   await run("level hard add a/small");
   await run("level hard add a/big xhigh");
   assert.deepEqual(onDisk(), { compact: { enabled: true, note: "kept" }, levels: { hard: [{ model: "a/big", thinking: "xhigh" }, { model: "a/small" }] } }, "re-adding keeps the order and updates thinking");
-  assert.match((await section())!, /- hard: a\/big \(xhigh\), a\/small$/);
+  assert.match((await section())!, /^- hard: a\/big \(xhigh\), a\/small$/m);
+  assert.match((await section())!, /least busy available model[\s\S]*\nPick the lowest level that fits: easy/);
   for (const bad of ["level hard add b/unknown", "level hard add a/x huge", "level extreme add a/x", "level hard remove a/none", "level hard"]) {
     const count = notes.length;
     await run(bad);
@@ -87,6 +88,30 @@ test("levels: while pi-utils is loaded readLevels() is its levels, follows /util
   assert.deepEqual(readLevels(), { easy: [{ model: "a/small" }], hard: [{ model: "a/big", thinking: "high" }] });
   await handlers.session_shutdown!({ type: "session_shutdown", reason: "quit" });
   assert.deepEqual(readLevels(), {}, "pi-utils is gone, so no extension sees levels");
+});
+
+test("the session's own run counts as load on its model while it runs, follows a model change, and ends with the run or a shutdown", async (t) => {
+  resetModelLoad();
+  t.after(resetModelLoad);
+  const handlers: Record<string, Function[]> = {};
+  utils({ on: (name: string, fn: Function) => { (handlers[name] ??= []).push(fn); }, registerCommand: () => {}, registerTool: () => {} } as never);
+  const fire = async (name: string, ctx: object) => { for (const fn of handlers[name] ?? []) await fn({ type: name, reason: "quit" }, ctx); };
+  const ctx = { model: { provider: "p", id: "astra" }, sessionManager: { getSessionId: () => "main-1" }, ui: { notify() {} } } as any;
+  const load = () => Object.fromEntries(modelLoad());
+  await fire("turn_start", ctx);
+  assert.deepEqual(load(), {}, "nothing before a run starts");
+  await fire("agent_start", ctx);
+  assert.deepEqual(load(), { "p/astra": 1 });
+  ctx.model = { provider: "p", id: "opus" };
+  await fire("model_select", ctx);
+  assert.deepEqual(load(), { "p/opus": 1 }, "the run moves with the model, counted once");
+  await fire("agent_settled", ctx);
+  assert.deepEqual(load(), {});
+  await fire("agent_start", ctx);
+  await fire("session_shutdown", ctx);
+  assert.deepEqual(load(), {}, "a shutdown mid-run clears it");
+  await fire("model_select", ctx);
+  assert.deepEqual(load(), {}, "a model change outside a run is no load");
 });
 
 test("levels: the /utils level editor saves each change to levels.<level> only, and never overwrites a malformed file", async (t) => {

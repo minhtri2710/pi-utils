@@ -6,7 +6,7 @@ import { registerCompact } from "./compact.ts";
 import { registerModelFallback } from "./model-fallback.ts";
 import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
-import { formatLevelsPrompt, parseLevels, registerLevelsProvider, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { clearModelBusy, formatLevelsPrompt, markModelBusy, parseLevels, registerLevelsProvider, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, writeLevel, type Config, type FeatureId } from "./config.ts";
 import { entryText, LevelEditor, levelValue, type LevelEdit } from "./level-editor.ts";
 
@@ -75,8 +75,16 @@ export default function (pi: ExtensionAPI) {
     unregisterLevels ??= registerLevelsProvider(() => { reload(); return config.levels; });
   };
 
+  // The session's own run counts as load on its model, so a level picks another model for workers while it runs.
+  // Each turn renews it, a model change moves it, and the run's end or a shutdown clears it.
+  let running = false;
+  const mainKey = (ctx: ExtensionContext) => "main:" + ctx.sessionManager.getSessionId();
+  const markMain = (ctx: ExtensionContext) => { if (running && ctx.model) markModelBusy(mainKey(ctx), `${ctx.model.provider}/${ctx.model.id}`); };
+  const clearMain = (ctx?: ExtensionContext) => { running = false; if (ctx?.sessionManager) clearModelBusy(mainKey(ctx)); };
+
   pi.on("session_start", async (_event, ctx) => { offerGuide(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
-  pi.on("session_shutdown", async (event) => {
+  pi.on("session_shutdown", async (event, ctx?: ExtensionContext) => {
+    clearMain(ctx);
     if (event.reason !== "reload") withdrawGuide();
     else { clearTimeout(withdrawTimer); withdrawTimer = setTimeout(withdrawGuide, RELOAD_GRACE_MS); withdrawTimer.unref?.(); }
   });
@@ -86,6 +94,11 @@ export default function (pi: ExtensionAPI) {
   registerReadGuard(pi);
   registerModelFallback(pi, () => { reload(); return { enabled: config.modelFallback.enabled, levels: config.levels }; });
   offerGuide();
+
+  pi.on("agent_start", async (_event, ctx) => { running = true; markMain(ctx); });
+  pi.on("turn_start", async (_event, ctx) => markMain(ctx));
+  pi.on("model_select", async (_event, ctx) => markMain(ctx));
+  pi.on("agent_settled", async (_event, ctx) => clearMain(ctx));
 
   // Only while a level has a model: an unset config adds no section and no tokens.
   pi.on("before_agent_start", async (event) => {
