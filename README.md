@@ -58,10 +58,10 @@ Always on, with no switch in `/utils`. Devin's content filter rejects a system p
 
 ### task difficulty levels
 
-No switch: nothing is set until you add a model. `levels` gives each difficulty (`easy`, `medium`, `hard`) its models in order of preference. While at least one level has a model, a `model_levels` prompt section lists them (pi-utils alone sets it), and the delegation tools (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) accept a `level`: they use its first model that is known and has credentials, and fall back to their default when the level is unset or none is available. A model named explicitly always wins over a level. Those extensions read the levels from pi-utils while it is loaded (it registers itself as the process-wide levels provider, and withdraws on shutdown, or 5 seconds after a /reload that drops it); without pi-utils they ignore levels and never read `pi-utils.json`.
+No switch: nothing is set until you add a model. `levels` gives each difficulty (`easy`, `medium`, `hard`) its models in order of preference. While at least one level has a model, a `model_levels` prompt section lists them (pi-utils alone sets it), and the delegation tools (pi-orchestrator, pi-teamwork, pi-swarm, pi-workflow) accept a `level`: they use its least busy model that is known and has credentials (see `max` below), and fall back to their default when the level is unset or none is available. A model named explicitly always wins over a level. Those extensions read the levels from pi-utils while it is loaded (it registers itself as the process-wide levels provider, and withdraws on shutdown, or 5 seconds after a /reload that drops it); without pi-utils they ignore levels and never read `pi-utils.json`.
 
 - `/utils levels` shows them.
-- `/utils level <easy|medium|hard> add <provider/id> [thinking]` appends a model (adding one already there updates its thinking and keeps its place).
+- `/utils level <easy|medium|hard> add <provider/id> [thinking]` appends a model (adding one already there updates its thinking and keeps its place and its `max`).
 - `/utils level <level> remove <provider/id>` and `/utils level <level> clear`.
 
 The `/utils` screen lists them under the switches, as rows `level easy`, `level medium` and `level hard`, each showing its first model and how many follow. Enter on a row opens that level's editor, which saves each change at once:
@@ -73,6 +73,8 @@ The `/utils` screen lists them under the switches, as rows `level easy`, `level 
 - `escape` returns to the list.
 
 A saved model that is no longer available stays listed, marked `(not available)`.
+
+A level picks its least busy available model. An entry's optional `max` (a positive integer, set in `pi-utils.json`) caps it: once that many conversations run on the model, the main session included, picks prefer the level's other models. It never blocks; when every model is full the least busy one is still picked. The `t` key and re-adding keep it, and `/utils levels` shows it as `(max N)`.
 
 ## pi-utils.json
 
@@ -89,7 +91,7 @@ A saved model that is no longer available stays listed, marked `(not available)`
     "enabled": true
   },
   "levels": {
-    "hard": [{ "model": "provider/id", "thinking": "high" }, { "model": "provider/other" }]
+    "hard": [{ "model": "provider/id", "thinking": "high", "max": 2 }, { "model": "provider/other" }]
   }
 }
 ```

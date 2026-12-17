@@ -4,8 +4,11 @@ import { getKeybindings, matchesKey, truncateToWidth, type Component } from "@ea
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import type { LevelEntry, TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 
-/** One entry as /utils shows it: the model, and its thinking when set. */
-export const entryText = (entry: LevelEntry) => entry.thinking ? `${entry.model} (${entry.thinking})` : entry.model;
+/** One entry as /utils shows it: the model, and its thinking and max when set. */
+export const entryText = (entry: LevelEntry) => {
+  const notes = [entry.thinking, entry.max !== undefined ? `max ${entry.max}` : undefined].filter(Boolean);
+  return notes.length ? `${entry.model} (${notes.join(", ")})` : entry.model;
+};
 
 /** A level's row value in /utils: "not set", or its first model and how many follow. */
 export const levelValue = (entries: LevelEntry[] | undefined) => !entries?.length ? "not set" : `${entryText(entries[0]!)}${entries.length > 1 ? ` +${entries.length - 1}` : ""}`;
@@ -72,7 +75,7 @@ export class LevelEditor implements Component {
     else if (matchesKey(data, KEYS.thinking)) {
       if (!current) return;
       const thinking = THINKING[(THINKING.indexOf(current.thinking) + 1) % THINKING.length];
-      this.apply((entries) => entries.map((entry) => entry.model === current.model ? { model: entry.model, ...(thinking ? { thinking } : {}) } : entry), current.model);
+      this.apply((entries) => entries.map((entry) => entry.model === current.model ? { model: entry.model, ...(thinking ? { thinking } : {}), ...(entry.max !== undefined ? { max: entry.max } : {}) } : entry), current.model);
     }
   }
   render(width: number) {

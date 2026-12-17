@@ -69,6 +69,11 @@ test("levels: /utils level edits only levels in pi-utils.json, and the prompt ge
   await run("level hard add a/big");
   assert.match(notes.at(-1)!, /fix .* first/);
   assert.deepEqual(onDisk(), { levels: { hard: "a/x" } }, "a malformed file is never overwritten");
+  writeFileSync(file, JSON.stringify({ levels: { hard: [{ model: "a/big", thinking: "xhigh", max: 2 }, { model: "a/small" }] } }));
+  await run("level hard add a/big high");
+  assert.deepEqual(onDisk().levels.hard[0], { model: "a/big", thinking: "high", max: 2 }, "re-adding a capped model keeps its max");
+  await run("levels");
+  assert.match(notes.at(-1)!, /hard: a\/big \(high, max 2\), a\/small/);
 });
 
 test("levels: while pi-utils is loaded readLevels() is its levels, follows /utils level edits, and is empty after a shutdown that is no reload", async (t) => {
@@ -149,6 +154,10 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   keys("t", "t", "t");
   assert.deepEqual(easy(), [{ model: "a/big", thinking: "low" }, { model: "a/small" }]);
   assert.deepEqual({ ...onDisk(), levels: { hard: onDisk().levels.hard } }, kept, "other keys and levels are kept");
+  writeFileSync(file, JSON.stringify({ ...kept, levels: { ...kept.levels, easy: [{ model: "a/big", thinking: "low", max: 3 }, { model: "a/small" }] } }));
+  keys("t");
+  assert.deepEqual(easy(), [{ model: "a/big", thinking: "medium", max: 3 }, { model: "a/small" }], "cycling thinking keeps the entry's max");
+  assert.match(stripTerminalSequences(view!.render(80).join("\n")), /a\/big \(medium, max 3\)/);
   writeFileSync(file, "{bad");
   keys("d");
   assert.equal(readFileSync(file, "utf8"), "{bad", "a malformed file is never overwritten");

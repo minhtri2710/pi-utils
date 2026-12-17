@@ -37,9 +37,9 @@ export function editLevel(levels: LevelsConfig, args: string[], known: (provider
   const [entry] = parseLevels({ [level!]: [{ model, ...(thinking !== undefined ? { thinking } : {}) }] }, "the command")[level as TaskLevel]!;
   const slash = model.indexOf("/");
   if (!known(model.slice(0, slash), model.slice(slash + 1))) throw new Error(`Unknown model ${model}; it is not written to ${file}`);
-  // Adding a model already in the level updates its thinking and keeps its place in the order.
+  // Adding a model already in the level updates its thinking and keeps its place in the order and its max.
   const at = current.findIndex((item) => item.model === model);
-  return { level: level as TaskLevel, entries: at < 0 ? [...current, entry!] : current.map((item, index) => index === at ? entry! : item) };
+  return { level: level as TaskLevel, entries: at < 0 ? [...current, entry!] : current.map((item, index) => index === at ? { ...entry!, ...(item.max !== undefined ? { max: item.max } : {}) } : item) };
 }
 
 export default function (pi: ExtensionAPI) {
