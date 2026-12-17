@@ -145,7 +145,7 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   const [down, enter, escape, shiftUp] = ["\x1b[B", "\r", "\x1b", "\x1b[1;2A"];
   const easy = () => onDisk().levels?.easy;
 
-  keys(down, down, down, enter);
+  keys(down, down, down, down, enter);
   keys("a", "small", enter);
   keys("a", enter);
   assert.deepEqual(easy(), [{ model: "a/small" }, { model: "a/big" }], "the picker leaves out a/small, so the next pick is a/big");

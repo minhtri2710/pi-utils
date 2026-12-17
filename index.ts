@@ -3,6 +3,7 @@ import { DynamicBorder, getAgentDir, getSettingsListTheme, type ExtensionAPI, ty
 import { SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { registerCodemodeGuide, registerWorkerCodemodeGuide } from "./codemode-guide.ts";
 import { registerCompact } from "./compact.ts";
+import { registerIdleCompact } from "./idle-compact.ts";
 import { registerModelFallback } from "./model-fallback.ts";
 import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
@@ -52,6 +53,8 @@ export default function (pi: ExtensionAPI) {
     try { config = readConfig(configFile()); loadError = undefined; } catch (error: unknown) { config = defaults(); loadError = error instanceof Error ? error.message : String(error); notify?.(`pi-utils: ${loadError}`, "error"); }
     return loadError === undefined;
   }
+
+  registerIdleCompact(pi, () => { reload(); return config.idleCompact; });
 
   // Registered at load, and again by each session start: a shutdown that is no reload withdraws the worker guides and the
   // levels provider. A reload withdraws them after RELOAD_GRACE_MS, which leaves a next instance's registration in place and

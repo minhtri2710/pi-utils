@@ -1,6 +1,6 @@
 # pi-utils
 
-One Pi extension for small utilities, each with its own on/off switch. Run `/utils` to toggle them. The choices are saved in `<agent dir>/pi-utils.json` (usually `~/.pi/agent/pi-utils.json`). Every feature starts off, except model-fallback.
+One Pi extension for small utilities, each with its own on/off switch. Run `/utils` to toggle them. The choices are saved in `<agent dir>/pi-utils.json` (usually `~/.pi/agent/pi-utils.json`). Every feature starts off, except model-fallback and idle-compact.
 
 ## Features
 
@@ -43,6 +43,16 @@ Pi retries a failed request on the same model and then stops. When a run in the 
 - Each switch, and running out of models, leaves a hidden note in the session (custom message `pi-model-fallback`, not shown in the chat), such as `[model fallback] main session: p/a failed (429 …); continuing on p/b. p/a is skipped for 30 minutes.` The continued run reads it in place of the failed answer.
 
 Plans that pi-orchestrator runs in the main session are covered by this. Durable workers (pi-teamwork, pi-workflow, pi-swarm, the pi-orchestrator executor) do their own fallback with the same functions and report each switch for the session that delegated the work; pi-utils adds the same hidden note there, naming the worker, after the current turn and without starting one.
+
+### idle compact
+
+On by default; turn it off in `/utils` or with `"idleCompact": { "enabled": false }`. Like Claude Code, it compacts a session that sits idle with a large context shortly before the provider's prompt cache expires, so the next message sends a summary instead of reprocessing the whole context at full price.
+
+- The cache lifetime is the model's `promptCache` for the retention Pi uses: `long` when `PI_CACHE_RETENTION=long`, else `short`. A model with no lifetime, or one shorter than `minCacheTtlSeconds` (default 1800, so the 5-minute tier is skipped), gets no timer.
+- One timer is armed at 90% of that lifetime after the last request settled (`agent_settled`), and re-armed at each cache refresh Pi's cache warming decides to send (`cache_warming_decision` with action `warm`). `agent_start`, `model_select` and session shutdown cancel it. It never keeps the process alive.
+- When it fires, it compacts with `ctx.compact()` only if the feature is still on, Pi is idle with nothing queued, and the context holds at least `minTokens` (default 200000). It then notifies `Compacted while idle, before the prompt cache expired`, or shows an error; a failure is not retried.
+- Cache warming interaction: while warming keeps the cache alive, each refresh re-arms the timer, so it fires only after warming stops. The event fires before the refresh and a later handler may still override it, so the timer can count from a refresh that did not happen; then it fires early, never late.
+- With a 200K-window model, auto-compaction near the limit usually runs first, so idle compaction mainly applies to larger windows.
 
 ### read guard
 
@@ -90,13 +100,18 @@ A level picks its least busy available model. An entry's optional `max` (a posit
   "modelFallback": {
     "enabled": true
   },
+  "idleCompact": {
+    "enabled": true,
+    "minTokens": 200000,
+    "minCacheTtlSeconds": 1800
+  },
   "levels": {
     "hard": [{ "model": "provider/id", "thinking": "high", "max": 2 }, { "model": "provider/other" }]
   }
 }
 ```
 
-`model` is optional. A malformed file is reported at session start, and `/utils` will not overwrite it until you fix it.
+`model` is optional. `idleCompact.minTokens` and `minCacheTtlSeconds` are optional positive integers. A malformed file is reported at session start, and `/utils` will not overwrite it until you fix it.
 
 ## Load
 

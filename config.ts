@@ -5,15 +5,16 @@ import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 export const CONFIG_FILE = "pi-utils.json";
 
 /** `model` is "provider/id"; unset means the session's own model. `levels` are the task difficulty levels the delegation tools read; none by default. */
-export type Config = { compact: { enabled: boolean; model?: string }; codemodeGuide: { enabled: boolean }; modelFallback: { enabled: boolean }; levels: LevelsConfig };
-export type FeatureId = "compact" | "codemodeGuide" | "modelFallback";
-export const defaults = (): Config => ({ compact: { enabled: false }, codemodeGuide: { enabled: false }, modelFallback: { enabled: true }, levels: {} });
+export type Config = { compact: { enabled: boolean; model?: string }; codemodeGuide: { enabled: boolean }; modelFallback: { enabled: boolean }; idleCompact: { enabled: boolean; minTokens: number; minCacheTtlSeconds: number }; levels: LevelsConfig };
+export type FeatureId = "compact" | "codemodeGuide" | "modelFallback" | "idleCompact";
+export const defaults = (): Config => ({ compact: { enabled: false }, codemodeGuide: { enabled: false }, modelFallback: { enabled: true }, idleCompact: { enabled: true, minTokens: 200_000, minCacheTtlSeconds: 1800 }, levels: {} });
 
 /** Sub-features listed in /utils; each id is a key of Config with an `enabled` flag. */
 export const FEATURES = [
   { id: "compact", label: "compact", description: "Replace Pi's compaction prompt. Summarizes with compact.model (provider/id) if set, else the session model." },
   { id: "codemodeGuide", label: "codemode-guide", description: "Add rules to the codemode tool's prompt guidelines: name MCP tools, verify paths, keep store() small, isolate calls, fix errors, never write back a truncated read." },
   { id: "modelFallback", label: "model-fallback", description: "When a turn fails on a transient model error (rate limit, quota, overload, 5xx, connection), switch to the next available model of the levels listing the current one and run the turn again. On by default." },
+  { id: "idleCompact", label: "idle-compact", description: "Compact a session that sits idle with a large context shortly before its prompt cache expires, so the next message sends a summary. Needs idleCompact.minTokens context tokens (200000) and a cache lifetime of idleCompact.minCacheTtlSeconds (1800). On by default." },
 ] as const satisfies ReadonlyArray<{ id: FeatureId; label: string; description: string }>;
 
 const isModel = (spec: string) => !/\s/.test(spec) && parseModel(spec) !== undefined;
@@ -22,7 +23,7 @@ const isModel = (spec: string) => !/\s/.test(spec) && parseModel(spec) !== undef
 export function readConfig(file: string): Config {
   const parsed = readJsonObject(file);
   if (!parsed) return defaults();
-  const { compact, codemodeGuide, modelFallback, levels } = parsed as { compact?: unknown; codemodeGuide?: unknown; modelFallback?: unknown; levels?: unknown };
+  const { compact, codemodeGuide, modelFallback, idleCompact, levels } = parsed as { compact?: unknown; codemodeGuide?: unknown; modelFallback?: unknown; idleCompact?: unknown; levels?: unknown };
   const result = defaults();
   result.levels = parseLevels(levels, file);
   if (compact !== undefined) {
@@ -40,6 +41,14 @@ export function readConfig(file: string): Config {
     const { enabled } = featureObject(modelFallback, "modelFallback", file) as { enabled?: unknown };
     if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`modelFallback.enabled in ${file} must be true or false`);
     result.modelFallback = { enabled: enabled ?? true };
+  }
+  if (idleCompact !== undefined) {
+    const { enabled, minTokens, minCacheTtlSeconds } = featureObject(idleCompact, "idleCompact", file) as { enabled?: unknown; minTokens?: unknown; minCacheTtlSeconds?: unknown };
+    if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`idleCompact.enabled in ${file} must be true or false`);
+    for (const [key, value] of [["minTokens", minTokens], ["minCacheTtlSeconds", minCacheTtlSeconds]] as const) {
+      if (value !== undefined && !(Number.isSafeInteger(value) && (value as number) > 0)) throw new Error(`idleCompact.${key} in ${file} must be a positive integer`);
+    }
+    result.idleCompact = { enabled: enabled ?? true, minTokens: (minTokens as number | undefined) ?? result.idleCompact.minTokens, minCacheTtlSeconds: (minCacheTtlSeconds as number | undefined) ?? result.idleCompact.minCacheTtlSeconds };
   }
   return result;
 }
