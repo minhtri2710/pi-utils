@@ -7,6 +7,7 @@ import { registerIdleCompact } from "./idle-compact.ts";
 import { registerModelFallback } from "./model-fallback.ts";
 import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
+import { registerToolOutput } from "./tool-output.ts";
 import { clearModelBusy, formatLevelsPrompt, markModelBusy, parseLevels, registerLevelsProvider, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, writeLevel, type Config, type FeatureId } from "./config.ts";
 import { entryText, LevelEditor, levelValue, type LevelEdit } from "./level-editor.ts";
@@ -96,6 +97,7 @@ export default function (pi: ExtensionAPI) {
   registerCompact(pi, (ctx) => { reload((message, level) => ctx.ui.notify(message, level)); return config; });
   registerCodemodeGuide(pi, (ctx) => { reload(ctx && ((message, level) => ctx.ui.notify(message, level))); return config; });
   registerReadGuard(pi);
+  registerToolOutput(pi, () => { reload(); return { bashOutput: config.bashOutput.enabled, editDiff: config.editDiff.enabled, imagePath: config.imagePath.enabled }; });
   const fallback = registerModelFallback(pi, () => { reload(); return { enabled: config.modelFallback.enabled, levels: config.levels }; });
   offerGuide();
 

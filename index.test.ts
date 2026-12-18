@@ -4,6 +4,7 @@ import { initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { modelLoad, readLevels, resetModelLoad } from "@minhtri2710/pi-durable-shared/levels";
 import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
+import { FEATURES } from "./config.ts";
 import utils, { RELOAD_GRACE_MS } from "./index.ts";
 
 test("after a reload the worker extensions are withdrawn unless a next instance registered its own", (t) => {
@@ -145,7 +146,7 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   const [down, enter, escape, shiftUp] = ["\x1b[B", "\r", "\x1b", "\x1b[1;2A"];
   const easy = () => onDisk().levels?.easy;
 
-  keys(down, down, down, down, enter);
+  keys(...FEATURES.map(() => down), enter);
   keys("a", "small", enter);
   keys("a", enter);
   assert.deepEqual(easy(), [{ model: "a/small" }, { model: "a/big" }], "the picker leaves out a/small, so the next pick is a/big");
