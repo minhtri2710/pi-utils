@@ -209,3 +209,63 @@ test("LevelEditor scrolls long model lists to stay within its viewport", async (
   assert.match(lines(), /\(1\/20\)/);
 });
 
+test("reload caches pi-utils.json by (mtimeMs, size, ino), handles ENOENT cleanly, and picks up edits immediately", async (t) => {
+  const { mkdtempSync, rmSync, unlinkSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "pi-utils-cache-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  const realParse = JSON.parse;
+  let parses = 0;
+  JSON.parse = ((...args: Parameters<typeof JSON.parse>) => { parses++; return realParse(...args); }) as typeof JSON.parse;
+  t.after(() => {
+    JSON.parse = realParse;
+    if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const handlers: Record<string, Function[]> = {}, commands: Record<string, any> = {};
+  utils({ on: (name: string, fn: Function) => { (handlers[name] ??= []).push(fn); }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerTool: () => {} } as never);
+  const notes: string[] = [];
+  const ctx = { mode: "tui", ui: { notify: (message: string) => notes.push(message) }, modelRegistry: { find: () => undefined } };
+  const section = async () => {
+    const event = { systemPromptOptions: { sections: {} as Record<string, string>, toolGuidelines: {} } };
+    for (const fn of handlers.before_agent_start ?? []) await fn(event, ctx);
+    return event.systemPromptOptions.sections.model_levels;
+  };
+  const file = join(dir, "pi-utils.json");
+
+  // Missing file (ENOENT): returns undefined and never parses JSON.
+  assert.equal(await section(), undefined);
+  assert.equal(await section(), undefined);
+  assert.equal(parses, 0);
+
+  // Create file: parses once, then hits cache on repeated hot hook calls.
+  writeFileSync(file, JSON.stringify({ levels: { easy: [{ model: "a/small" }] } }));
+  assert.match((await section())!, /easy: a\/small/);
+  assert.equal(parses, 1);
+  for (let i = 0; i < 5; i++) assert.match((await section())!, /easy: a\/small/);
+  assert.equal(parses, 1, "unchanged file is not re-parsed on repeated hooks");
+
+  // Edit file: picks up changes immediately on next hook call (single parse).
+  writeFileSync(file, JSON.stringify({ levels: { hard: [{ model: "a/big-model", thinking: "high" }] } }));
+  assert.match((await section())!, /hard: a\/big-model \(high\)/);
+  assert.equal(parses, 2);
+  assert.match((await section())!, /hard: a\/big-model \(high\)/);
+  assert.equal(parses, 2);
+
+  // Malformed file: cached loadError still blocks /utils level writes and notifies.
+  writeFileSync(file, "{broken");
+  assert.equal(await section(), undefined);
+  assert.equal(parses, 3);
+  await commands.utils.handler("level easy add a/x", ctx);
+  assert.equal(parses, 3, "malformed cache hit avoids re-parsing");
+  assert.match(notes.at(-1)!, /fix .* first/);
+
+  // Delete file (ENOENT): clears error and returns defaults without re-parsing.
+  unlinkSync(file);
+  assert.equal(await section(), undefined);
+  assert.equal(await section(), undefined);
+  assert.equal(parses, 3);
+});
+

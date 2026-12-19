@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DynamicBorder, getAgentDir, getSettingsListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
@@ -49,10 +50,34 @@ export default function (pi: ExtensionAPI) {
   let config: Config = defaults();
   /** Set when pi-utils.json did not load: /utils then refuses to overwrite the user's file. */
   let loadError: string | undefined;
+  let cachedFile: string | undefined;
+  let cachedStamp: string | undefined;
 
-  /** Rereads pi-utils.json, so an edit made since session_start is used and a fixed file is no longer an error. */
-  function reload(notify?: ExtensionContext["ui"]["notify"]) {
-    try { config = readConfig(configFile()); loadError = undefined; } catch (error: unknown) { config = defaults(); loadError = error instanceof Error ? error.message : String(error); notify?.(`pi-utils: ${loadError}`, "error"); }
+  /** Rereads pi-utils.json when its path, mtime, size, inode or existence changed, so hot hooks avoid reparsing unchanged JSON. */
+  function reload(notify?: ExtensionContext["ui"]["notify"], force = false) {
+    const file = configFile();
+    let stamp: string;
+    try {
+      const stat = statSync(file);
+      stamp = `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") stamp = "missing";
+      else {
+        config = defaults();
+        loadError = error instanceof Error ? error.message : String(error);
+        cachedFile = undefined;
+        cachedStamp = undefined;
+        notify?.(`pi-utils: ${loadError}`, "error");
+        return false;
+      }
+    }
+    if (!force && file === cachedFile && stamp === cachedStamp) {
+      if (loadError !== undefined) notify?.(`pi-utils: ${loadError}`, "error");
+      return loadError === undefined;
+    }
+    cachedFile = file;
+    cachedStamp = stamp;
+    try { config = readConfig(file); loadError = undefined; } catch (error: unknown) { config = defaults(); loadError = error instanceof Error ? error.message : String(error); notify?.(`pi-utils: ${loadError}`, "error"); }
     return loadError === undefined;
   }
 
@@ -139,7 +164,7 @@ export default function (pi: ExtensionAPI) {
         try {
           const { level, entries } = editLevel(config.levels, words.slice(1), (provider, id) => ctx.modelRegistry.find(provider, id) !== undefined, configFile());
           writeLevel(configFile(), level, entries);
-          reload();
+          reload(undefined, true);
           ctx.ui.notify(`pi-utils: ${levelsSummary(config.levels)[TASK_LEVELS.indexOf(level)]}`, "info");
         } catch (error) { ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
         return;
@@ -153,7 +178,7 @@ export default function (pi: ExtensionAPI) {
       const saveLevel = (level: TaskLevel, edit: LevelEdit) => {
         if (!reload()) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return undefined; }
         try { writeLevel(configFile(), level, edit(config.levels[level] ?? [])); } catch (error) { ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
-        if (!reload()) { ctx.ui.notify(`pi-utils: ${loadError}`, "error"); return undefined; }
+        if (!reload(undefined, true)) { ctx.ui.notify(`pi-utils: ${loadError}`, "error"); return undefined; }
         return config.levels[level] ?? [];
       };
       await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
@@ -173,7 +198,7 @@ export default function (pi: ExtensionAPI) {
           if (!reload()) { list.updateValue(id, value === "on" ? "off" : "on"); ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); tui.requestRender(); return; }
           const before = config;
           config = { ...config, [id]: { ...config[id as FeatureId], enabled: value === "on" } };
-          try { writeEnabled(configFile(), id as FeatureId, value === "on"); } catch (error) { config = before; list.updateValue(id, before[id as FeatureId].enabled ? "on" : "off"); ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+          try { writeEnabled(configFile(), id as FeatureId, value === "on"); cachedStamp = undefined; } catch (error) { config = before; list.updateValue(id, before[id as FeatureId].enabled ? "on" : "off"); ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
           tui.requestRender();
         }, () => done());
         return {
