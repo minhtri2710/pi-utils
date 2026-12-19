@@ -137,7 +137,8 @@ test("/utils refuses to overwrite a malformed config", async (t) => {
   assert.ok(notes.length > 0);
 });
 
-test("/utils rolls back its selected value when saving fails", async (t) => {
+// Root ignores mode bits (the sandbox guest runs as root, see pi-durable-shared's sandbox.ts), so the failed save is tested only as a regular user.
+test("/utils rolls back its selected value when saving fails", { skip: process.getuid?.() === 0 && "uid 0 ignores the read-only mode this needs; runs as a regular user" }, async (t) => {
   initTheme();
   const dir = mkdtempSync(join(tmpdir(), "pi-utils-agent-"));
   const prior = process.env.PI_CODING_AGENT_DIR;
