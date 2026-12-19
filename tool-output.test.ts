@@ -123,3 +123,143 @@ test("readConfig: bash-output, edit-diff and image-path are on by default, and a
     assert.throws(() => readConfig(file), new RegExp(`${key} .* must be an object`));
   }
 });
+
+test("readHeadTailView handles short reads and shrinking files without emitting NUL bytes", async (t) => {
+  const { createRequire, syncBuiltinESMExports } = await import("node:module");
+  const fsp = createRequire(import.meta.url)("node:fs/promises");
+  const origOpen = fsp.open;
+  t.after(() => { fsp.open = origOpen; syncBuiltinESMExports(); });
+
+  const { readHeadTailView } = await import("./tool-output.ts");
+  const dir = mkdtempSync(join(tmpdir(), "pi-utils-short-read-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const content = numbered(2000);
+  const path = join(dir, "out.log");
+  writeFileSync(path, content);
+
+  // Case 1: short reads return at most 100 bytes per call.
+  fsp.open = async (...args: any[]) => {
+    const handle = await origOpen(...args);
+    const origRead = handle.read.bind(handle);
+    handle.read = async (buf: Buffer, offset: number, length: number, position: number) =>
+      origRead(buf, offset, Math.min(length, 100), position);
+    return handle;
+  };
+  syncBuiltinESMExports();
+  const shortOut = await readHeadTailView(path, 2000);
+  assert.equal(shortOut.includes("\0"), false);
+  assert.ok(shortOut.startsWith("line 1\n"));
+  assert.ok(shortOut.endsWith("line 2000\n"));
+
+  // Case 2: file shrinks between stat() and tail read (partial tail EOF).
+  const fullBytes = Buffer.byteLength(content);
+  fsp.open = async (...args: any[]) => {
+    const handle = await origOpen(...args);
+    const origStat = handle.stat.bind(handle);
+    const origRead = handle.read.bind(handle);
+    handle.stat = async () => ({ ...(await origStat()), size: fullBytes + 2000 });
+    handle.read = async (buf: Buffer, offset: number, length: number, position: number) =>
+      origRead(buf, offset, length, position);
+    return handle;
+  };
+  syncBuiltinESMExports();
+  const shrunkOut = await readHeadTailView(path, 2000);
+  assert.equal(shrunkOut.includes("\0"), false);
+  assert.ok(shrunkOut.startsWith("line 1\n"));
+  assert.ok(shrunkOut.endsWith("line 2000\n"));
+
+  // Case 3: file shrinks below headLen before head read.
+  const tiny = "alpha\nbeta\n";
+  writeFileSync(path, tiny);
+  fsp.open = async (...args: any[]) => {
+    const handle = await origOpen(...args);
+    const origStat = handle.stat.bind(handle);
+    handle.stat = async () => ({ ...(await origStat()), size: DEFAULT_MAX_BYTES * 2 });
+    return handle;
+  };
+  syncBuiltinESMExports();
+  const tinyOut = await readHeadTailView(path, 2);
+  assert.equal(tinyOut.includes("\0"), false);
+  assert.equal(tinyOut, tiny);
+
+  // Case 4: file is truncated below head.length (100 bytes) after the head read.
+  const staleContent = "STALE_HEAD\n" + "x".repeat(DEFAULT_MAX_BYTES * 2) + "\n";
+  const replacement = "new line 1\nnew line 2\n";
+  writeFileSync(path, staleContent);
+  fsp.open = async (...args: any[]) => {
+    const handle = await origOpen(...args);
+    const origStat = handle.stat.bind(handle);
+    const origRead = handle.read.bind(handle);
+    let stats = 0;
+    let reads = 0;
+    handle.stat = async () => {
+      stats++;
+      return stats === 1 ? origStat() : { ...(await origStat()), size: Buffer.byteLength(replacement) };
+    };
+    handle.read = async (buf: Buffer, offset: number, length: number, position: number) => {
+      reads++;
+      if (reads === 1) {
+        const res = await origRead(buf, offset, length, position);
+        writeFileSync(path, replacement);
+        return res;
+      }
+      return origRead(buf, offset, length, position);
+    };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  const replacedOut = await readHeadTailView(path, 2);
+  assert.equal(replacedOut, replacement);
+  assert.equal(replacedOut.includes("STALE_HEAD"), false);
+  assert.equal(replacedOut.includes("\0"), false);
+
+  // Case 5: file is truncated to 0 bytes after the head read.
+  writeFileSync(path, staleContent);
+  fsp.open = async (...args: any[]) => {
+    const handle = await origOpen(...args);
+    const origStat = handle.stat.bind(handle);
+    const origRead = handle.read.bind(handle);
+    let stats = 0;
+    let reads = 0;
+    handle.stat = async () => {
+      stats++;
+      return stats === 1 ? origStat() : { ...(await origStat()), size: 0 };
+    };
+    handle.read = async (buf: Buffer, offset: number, length: number, position: number) => {
+      reads++;
+      if (reads === 1) {
+        const res = await origRead(buf, offset, length, position);
+        writeFileSync(path, "");
+        return res;
+      }
+      return origRead(buf, offset, length, position);
+    };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  const emptyOut = await readHeadTailView(path, 1);
+  assert.equal(emptyOut, "");
+
+  // Case 6: file shrinks below retryStart during retry read (tail.length === 0 && retryLen > 0).
+  writeFileSync(path, staleContent);
+  fsp.open = async (...args: any[]) => {
+    const handle = await origOpen(...args);
+    const origStat = handle.stat.bind(handle);
+    const origRead = handle.read.bind(handle);
+    let stats = 0;
+    let reads = 0;
+    handle.stat = async () => {
+      stats++;
+      return stats === 1 ? origStat() : { ...(await origStat()), size: DEFAULT_MAX_BYTES + 1000 };
+    };
+    handle.read = async (buf: Buffer, offset: number, length: number, position: number) => {
+      reads++;
+      if (reads === 1) return origRead(buf, offset, length, position);
+      return { bytesRead: 0, buffer: buf };
+    };
+    return handle;
+  };
+  syncBuiltinESMExports();
+  const vanishedOut = await readHeadTailView(path, 1);
+  assert.equal(vanishedOut, "");
+});

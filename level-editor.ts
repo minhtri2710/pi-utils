@@ -34,6 +34,8 @@ const KEYS = { add: "a", remove: ["d", "delete"], up: "shift+up", down: "shift+d
  */
 export class LevelEditor implements Component {
   private selected = 0;
+  private scroll = 0;
+  private maxVisible: number;
   private picker: ModelPicker | undefined;
   private level: TaskLevel;
   private entries: LevelEntry[];
@@ -41,8 +43,9 @@ export class LevelEditor implements Component {
   private models: string[];
   private save: SaveLevel;
   private done: (value: string) => void;
-  constructor(level: TaskLevel, entries: LevelEntry[], models: string[], save: SaveLevel, done: (value: string) => void) {
+  constructor(level: TaskLevel, entries: LevelEntry[], models: string[], save: SaveLevel, done: (value: string) => void, maxVisible = 10) {
     this.level = level; this.entries = entries; this.models = models; this.save = save; this.done = done;
+    this.maxVisible = Math.max(1, maxVisible);
   }
   /** Saves `edit` and keeps the cursor on `model` when it is still listed. */
   private apply(edit: LevelEdit, model?: string) {
@@ -88,9 +91,22 @@ export class LevelEditor implements Component {
     const theme = getSettingsListTheme();
     const title = `Level ${this.level}: models in order of preference`;
     if (this.picker) return [truncateToWidth(`${title} · add a model`, width), "", ...this.picker.render(width), "", truncateToWidth(theme.hint("  Type to search · enter to add · escape to go back"), width)];
-    const rows = this.entries.length
-      ? this.entries.map((entry, index) => `${index === this.selected ? theme.cursor : "  "}${theme.value(`${index + 1}. ${entryText(entry)}${this.models.includes(entry.model) ? "" : " (not available)"}`, index === this.selected)}`)
-      : [theme.hint("  No models: this level is not set")];
+    let rows: string[];
+    if (this.entries.length) {
+      const maxScroll = Math.max(0, this.entries.length - this.maxVisible);
+      if (this.selected < this.scroll) this.scroll = this.selected;
+      if (this.selected >= this.scroll + this.maxVisible) this.scroll = this.selected - this.maxVisible + 1;
+      this.scroll = Math.max(0, Math.min(this.scroll, maxScroll));
+      const end = Math.min(this.entries.length, this.scroll + this.maxVisible);
+      rows = this.entries.slice(this.scroll, end).map((entry, offset) => {
+        const index = this.scroll + offset;
+        return `${index === this.selected ? theme.cursor : "  "}${theme.value(`${index + 1}. ${entryText(entry)}${this.models.includes(entry.model) ? "" : " (not available)"}`, index === this.selected)}`;
+      });
+      if (this.entries.length > this.maxVisible) rows.push(theme.hint(`  (${this.selected + 1}/${this.entries.length})`));
+    } else {
+      this.scroll = 0;
+      rows = [theme.hint("  No models: this level is not set")];
+    }
     const cancel = getKeybindings().getKeys("tui.select.cancel").join("/");
     const hint = `${KEYS.add} add · ${KEYS.remove.join("/")} remove · ${KEYS.up}/${KEYS.down} move · ${KEYS.thinking} thinking · ${cancel} back`;
     return [title, "", ...rows, "", theme.hint(`  ${hint}`)].map((line) => truncateToWidth(line, width));

@@ -83,11 +83,22 @@ export default function (pi: ExtensionAPI) {
   // The session's own run counts as load on its model, so a level picks another model for workers while it runs.
   // Each turn renews it, a model change moves it, and the run's end or a shutdown clears it.
   let running = false;
+  let lastMainKey: string | undefined;
   const mainKey = (ctx: ExtensionContext) => "main:" + ctx.sessionManager.getSessionId();
-  const markMain = (ctx: ExtensionContext) => { if (running && ctx.model) markModelBusy(mainKey(ctx), `${ctx.model.provider}/${ctx.model.id}`); };
-  const clearMain = (ctx?: ExtensionContext) => { running = false; if (ctx?.sessionManager) clearModelBusy(mainKey(ctx)); };
+  const markMain = (ctx: ExtensionContext) => {
+    if (!running || !ctx.model) return;
+    const key = mainKey(ctx);
+    if (lastMainKey && lastMainKey !== key) clearModelBusy(lastMainKey);
+    lastMainKey = key;
+    markModelBusy(key, `${ctx.model.provider}/${ctx.model.id}`);
+  };
+  const clearMain = (ctx?: ExtensionContext) => {
+    running = false;
+    if (lastMainKey) { clearModelBusy(lastMainKey); lastMainKey = undefined; }
+    if (ctx?.sessionManager) clearModelBusy(mainKey(ctx));
+  };
 
-  pi.on("session_start", async (_event, ctx) => { fallback.listen(() => ctx.sessionManager.getSessionId()); offerGuide(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
+  pi.on("session_start", async (_event, ctx) => { clearMain(); fallback.listen(() => ctx.sessionManager.getSessionId()); offerGuide(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
   pi.on("session_shutdown", async (event, ctx?: ExtensionContext) => {
     clearMain(ctx);
     fallback.stop();
@@ -152,7 +163,7 @@ export default function (pi: ExtensionAPI) {
           {
             id: LEVELS_ROW, label: "task levels", currentValue: levelsValue(config.levels),
             description: "Models for easy, medium and hard tasks, in order of preference: delegation uses the first one available. Enter to choose a level.",
-            submenu: (_current: string, close: (value?: string) => void) => new LevelChooser(() => config.levels, (level, back) => new LevelEditor(level, config.levels[level] ?? [], ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), () => back()), close),
+            submenu: (_current: string, close: (value?: string) => void) => new LevelChooser(() => config.levels, (level, back) => new LevelEditor(level, config.levels[level] ?? [], ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), () => back(), Math.max(1, Math.min(10, (tui.terminal?.rows ?? 24) - 9))), close),
           },
         ];
         const list = new SettingsList(items, items.length, getSettingsListTheme(), (id, value) => {

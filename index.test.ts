@@ -100,9 +100,9 @@ test("the session's own run counts as load on its model while it runs, follows a
   resetModelLoad();
   t.after(resetModelLoad);
   const handlers: Record<string, Function[]> = {};
-  utils({ on: (name: string, fn: Function) => { (handlers[name] ??= []).push(fn); }, registerCommand: () => {}, registerTool: () => {} } as never);
+  utils({ on: (name: string, fn: Function) => { (handlers[name] ??= []).push(fn); }, registerCommand: () => {}, registerTool: () => {}, getSettings: () => ({}) } as never);
   const fire = async (name: string, ctx: object) => { for (const fn of handlers[name] ?? []) await fn({ type: name, reason: "quit" }, ctx); };
-  const ctx = { model: { provider: "p", id: "astra" }, sessionManager: { getSessionId: () => "main-1" }, ui: { notify() {} } } as any;
+  const ctx = { cwd: process.cwd(), model: { provider: "p", id: "astra" }, sessionManager: { getSessionId: () => "main-1" }, ui: { notify() {} } } as any;
   const load = () => Object.fromEntries(modelLoad());
   await fire("turn_start", ctx);
   assert.deepEqual(load(), {}, "nothing before a run starts");
@@ -118,6 +118,17 @@ test("the session's own run counts as load on its model while it runs, follows a
   assert.deepEqual(load(), {}, "a shutdown mid-run clears it");
   await fire("model_select", ctx);
   assert.deepEqual(load(), {}, "a model change outside a run is no load");
+  // Shutdown without ctx still clears lastMainKey unconditionally.
+  await fire("agent_start", ctx);
+  assert.deepEqual(load(), { "p/opus": 1 });
+  for (const fn of handlers.session_shutdown ?? []) await fn({ type: "session_shutdown", reason: "quit" });
+  assert.deepEqual(load(), {}, "a shutdown without ctx clears lastMainKey");
+  // Session switch via session_start clears the previous session's load unconditionally.
+  await fire("agent_start", ctx);
+  assert.deepEqual(load(), { "p/opus": 1 });
+  const nextCtx = { ...ctx, sessionManager: { getSessionId: () => "main-2" }, modelRegistry: { find: () => undefined }, ui: { notify() {} } };
+  await fire("session_start", nextCtx);
+  assert.deepEqual(load(), {}, "session_start clears the previous session's load");
 });
 
 test("levels: the /utils level editor saves each change to levels.<level> only, and never overwrites a malformed file", async (t) => {
@@ -172,5 +183,29 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   assert.match(stripTerminalSequences(view!.render(80).join("\n")), /easy: not set\s*\n\s*medium: not set\s*\n\s*hard: a\/old/, "the chooser shows the saved levels");
   keys(escape);
   assert.match(stripTerminalSequences(view!.render(80).join("\n")), /task levels\s+hard 1/, "the row summarizes the saved levels");
+});
+
+test("LevelEditor scrolls long model lists to stay within its viewport", async () => {
+  initTheme();
+  const { LevelEditor } = await import("./level-editor.ts");
+  const entries = Array.from({ length: 20 }, (_, i) => ({ model: `a/m${String(i).padStart(2, "0")}` }));
+  const models = entries.map((e) => e.model);
+  const editor = new LevelEditor("hard", entries, models, () => undefined, () => {}, 5);
+  const lines = () => stripTerminalSequences(editor.render(80).join("\n"));
+  const visible = () => lines().match(/a\/m\d\d/g) ?? [];
+  assert.deepEqual(visible(), ["a/m00", "a/m01", "a/m02", "a/m03", "a/m04"]);
+  assert.match(lines(), /\(1\/20\)/);
+  const down = "\x1b[B", up = "\x1b[A";
+  for (let i = 0; i < 7; i++) editor.handleInput(down);
+  assert.deepEqual(visible(), ["a/m03", "a/m04", "a/m05", "a/m06", "a/m07"]);
+  assert.match(lines(), /\(8\/20\)/);
+  // Wrap upward from index 0 to the end of the list.
+  for (let i = 0; i < 8; i++) editor.handleInput(up);
+  assert.deepEqual(visible(), ["a/m15", "a/m16", "a/m17", "a/m18", "a/m19"]);
+  assert.match(lines(), /\(20\/20\)/);
+  // Wrap downward back to the top.
+  editor.handleInput(down);
+  assert.deepEqual(visible(), ["a/m00", "a/m01", "a/m02", "a/m03", "a/m04"]);
+  assert.match(lines(), /\(1\/20\)/);
 });
 

@@ -67,7 +67,7 @@ test("the timer compacts 90% of the TTL after the run settled, a warm refresh mo
 test("a new run, a model change or a shutdown cancels the timer; a busy Pi compacts nothing and a failure is not retried", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   retention(t, "long");
-  for (const event of ["agent_start", "model_select", "session_shutdown"]) {
+  for (const event of ["agent_start", "model_select", "session_start", "session_shutdown"]) {
     const s = setup({ long: 3600 });
     s.handlers.agent_settled!({}, s.ctx);
     s.handlers[event]!({}, s.ctx);

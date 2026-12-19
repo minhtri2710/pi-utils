@@ -54,16 +54,56 @@ export function headTailView(head: Buffer, tail: Buffer, size: number, totalLine
   return collapseCarriageReturns(headPart.toString("utf8")) + marker + collapseCarriageReturns(tailPart.toString("utf8"));
 }
 
+async function readAt(file: Awaited<ReturnType<typeof open>>, length: number, position: number) {
+  const buf = Buffer.alloc(length);
+  let total = 0;
+  while (total < length) {
+    const { bytesRead } = await file.read(buf, total, length - total, position + total);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+  }
+  return buf.subarray(0, total);
+}
+
 /** Reads the ends of a full-output file that `headTailView` needs: the head with a few bytes more, to see where a character ends, and the tail with one more. */
 export async function readHeadTailView(path: string, totalLines: number) {
   const file = await open(path, "r");
   try {
-    const size = (await file.stat()).size;
+    let size = (await file.stat()).size;
     const headBytes = Math.floor(DEFAULT_MAX_BYTES / 3);
-    const head = Buffer.alloc(Math.min(size, headBytes + 4));
-    const tail = Buffer.alloc(Math.min(size, DEFAULT_MAX_BYTES - headBytes + 1));
-    await file.read(head, 0, head.length, 0);
-    await file.read(tail, 0, tail.length, size - tail.length);
+    const maxHead = headBytes + 4;
+    const maxTail = DEFAULT_MAX_BYTES - headBytes + 1;
+    const headLen = Math.min(size, maxHead);
+    const tailLen = Math.min(size, maxTail);
+    let head = await readAt(file, headLen, 0);
+    if (head.length < headLen) {
+      size = head.length;
+      const tail = head.subarray(Math.max(0, head.length - maxTail));
+      return headTailView(head, tail, size, totalLines, path);
+    }
+    const tailStart = size - tailLen;
+    let tail = await readAt(file, tailLen, tailStart);
+    if (tail.length < tailLen) {
+      if (tail.length > 0) {
+        size = tailStart + tail.length;
+        head = tailStart === 0 ? tail.subarray(0, Math.min(tail.length, maxHead)) : head.subarray(0, Math.min(head.length, size));
+      } else {
+        size = (await file.stat()).size;
+        const retryLen = Math.min(size, maxTail);
+        const retryStart = size - retryLen;
+        tail = await readAt(file, retryLen, retryStart);
+        if (tail.length === 0 && retryLen > 0) {
+          size = 0;
+          head = Buffer.alloc(0);
+        } else if (retryStart === 0) {
+          size = tail.length;
+          head = tail.subarray(0, Math.min(tail.length, maxHead));
+        } else {
+          if (tail.length < retryLen) size = retryStart + tail.length;
+          head = head.subarray(0, Math.min(head.length, size));
+        }
+      }
+    }
     return headTailView(head, tail, size, totalLines, path);
   } finally { await file.close(); }
 }
