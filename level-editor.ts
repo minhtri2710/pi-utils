@@ -2,7 +2,7 @@ import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { getKeybindings, matchesKey, truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
-import type { LevelEntry, TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { TASK_LEVELS, type LevelEntry, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 
 /** One entry as /utils shows it: the model, and its thinking and max when set. */
 export const entryText = (entry: LevelEntry) => {
@@ -12,6 +12,12 @@ export const entryText = (entry: LevelEntry) => {
 
 /** A level's row value in /utils: "not set", or its first model and how many follow. */
 export const levelValue = (entries: LevelEntry[] | undefined) => !entries?.length ? "not set" : `${entryText(entries[0]!)}${entries.length > 1 ? ` +${entries.length - 1}` : ""}`;
+
+/** The task levels row in /utils: "not set", or each level that has models with how many it lists. */
+export const levelsValue = (levels: LevelsConfig) => {
+  const set = TASK_LEVELS.filter((level) => levels[level]?.length).map((level) => `${level} ${levels[level]!.length}`);
+  return set.length ? set.join(", ") : "not set";
+};
 
 /** An edit of one level, applied to the entries the file holds when it is saved. */
 export type LevelEdit = (entries: LevelEntry[]) => LevelEntry[];
@@ -90,4 +96,36 @@ export class LevelEditor implements Component {
     return [title, "", ...rows, "", theme.hint(`  ${hint}`)].map((line) => truncateToWidth(line, width));
   }
   invalidate() { this.picker?.invalidate(); }
+}
+
+/**
+ * The three levels, each with its current value. Enter opens the editor `open` returns for the level under the cursor, until it calls its
+ * `close`; the list then shows the saved values. Escape closes the list with the row's new summary.
+ */
+export class LevelChooser implements Component {
+  private selected = 0;
+  private editor: Component | undefined;
+  private levels: () => LevelsConfig;
+  private open: (level: TaskLevel, close: () => void) => Component;
+  private done: (value: string) => void;
+  constructor(levels: () => LevelsConfig, open: (level: TaskLevel, close: () => void) => Component, done: (value: string) => void) {
+    this.levels = levels; this.open = open; this.done = done;
+  }
+  handleInput(data: string) {
+    if (this.editor) { this.editor.handleInput?.(data); return; }
+    const kb = getKeybindings();
+    if (kb.matches(data, "tui.select.cancel")) this.done(levelsValue(this.levels()));
+    else if (kb.matches(data, "tui.select.up")) this.selected = (this.selected + TASK_LEVELS.length - 1) % TASK_LEVELS.length;
+    else if (kb.matches(data, "tui.select.down")) this.selected = (this.selected + 1) % TASK_LEVELS.length;
+    else if (kb.matches(data, "tui.select.confirm")) this.editor = this.open(TASK_LEVELS[this.selected]!, () => { this.editor = undefined; });
+  }
+  render(width: number) {
+    if (this.editor) return this.editor.render(width);
+    const theme = getSettingsListTheme();
+    const levels = this.levels();
+    const rows = TASK_LEVELS.map((level, index) => `${index === this.selected ? theme.cursor : "  "}${theme.value(`${level}: ${levelValue(levels[level])}`, index === this.selected)}`);
+    const cancel = getKeybindings().getKeys("tui.select.cancel").join("/");
+    return ["Task levels: models by difficulty", "", ...rows, "", theme.hint(`  enter edit · ${cancel} back`)].map((line) => truncateToWidth(line, width));
+  }
+  invalidate() { this.editor?.invalidate?.(); }
 }

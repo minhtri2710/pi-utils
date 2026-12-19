@@ -91,13 +91,13 @@ No switch: nothing is set until you add a model. `levels` gives each difficulty 
 - `/utils level <easy|medium|hard> add <provider/id> [thinking]` appends a model (adding one already there updates its thinking and keeps its place and its `max`).
 - `/utils level <level> remove <provider/id>` and `/utils level <level> clear`.
 
-The `/utils` screen lists them under the switches, as rows `level easy`, `level medium` and `level hard`, each showing its first model and how many follow. Enter on a row opens that level's editor, which saves each change at once:
+The `/utils` screen lists them under the switches as one row, `task levels`, which shows each level that has models and how many (`easy 2, hard 1`), or `not set`. Enter opens a list of `easy`, `medium` and `hard` with their first model and how many follow; Enter on one opens that level's editor, which saves each change at once:
 
 - `up`/`down` select a model; `shift+up`/`shift+down` move it in the order.
 - `a` adds a model: type to search the available models, Enter adds it at the end, Escape goes back.
 - `d` or `delete` removes the selected model; removing the last one unsets the level.
 - `t` cycles its thinking: the default, then `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
-- `escape` returns to the list.
+- `escape` returns to the level list, and from there to `/utils`.
 
 A saved model that is no longer available stays listed, marked `(not available)`.
 

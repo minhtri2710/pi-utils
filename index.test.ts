@@ -146,7 +146,7 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   const [down, enter, escape, shiftUp] = ["\x1b[B", "\r", "\x1b", "\x1b[1;2A"];
   const easy = () => onDisk().levels?.easy;
 
-  keys(...FEATURES.map(() => down), enter);
+  keys(...FEATURES.map(() => down), enter, enter);
   keys("a", "small", enter);
   keys("a", enter);
   assert.deepEqual(easy(), [{ model: "a/small" }, { model: "a/big" }], "the picker leaves out a/small, so the next pick is a/big");
@@ -169,6 +169,8 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   keys("d");
   assert.deepEqual(onDisk(), kept, "removing the last model deletes the level");
   keys(escape);
-  assert.match(stripTerminalSequences(view!.render(80).join("\n")), /level easy\s+not set/, "the row shows the saved level");
+  assert.match(stripTerminalSequences(view!.render(80).join("\n")), /easy: not set\s*\n\s*medium: not set\s*\n\s*hard: a\/old/, "the chooser shows the saved levels");
+  keys(escape);
+  assert.match(stripTerminalSequences(view!.render(80).join("\n")), /task levels\s+hard 1/, "the row summarizes the saved levels");
 });
 

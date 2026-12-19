@@ -10,11 +10,12 @@ import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
 import { registerToolOutput } from "./tool-output.ts";
 import { clearModelBusy, formatLevelsPrompt, markModelBusy, parseLevels, registerLevelsProvider, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, writeLevel, type Config, type FeatureId } from "./config.ts";
-import { entryText, LevelEditor, levelValue, type LevelEdit } from "./level-editor.ts";
+import { entryText, LevelChooser, LevelEditor, levelsValue, type LevelEdit } from "./level-editor.ts";
 
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
 /** How long after a reload this instance's worker extensions and levels provider stay registered: a next instance replaces them sooner; none does when the reload disabled pi-utils. */
 export const RELOAD_GRACE_MS = 5_000;
+const LEVELS_ROW = "levels";
 const LEVELS_USAGE = "/utils levels | /utils level <easy|medium|hard> add <provider/id> [thinking] | remove <provider/id> | clear";
 
 /** The levels as lines for /utils: each level with its models in order, or that none is set. */
@@ -148,15 +149,15 @@ export default function (pi: ExtensionAPI) {
         const border = new DynamicBorder((text) => theme.fg("border", text));
         const items = [
           ...FEATURES.map((feature) => ({ id: feature.id, label: feature.label, description: feature.description, currentValue: config[feature.id].enabled ? "on" : "off", values: ["off", "on"] })),
-          ...TASK_LEVELS.map((level) => ({
-            id: level, label: `level ${level}`, currentValue: levelValue(config.levels[level]),
-            description: `Models for ${level} tasks, in order of preference: delegation uses the first one available. Enter to edit.`,
-            submenu: (_current: string, close: (value?: string) => void) => new LevelEditor(level, config.levels[level] ?? [], ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), close),
-          })),
+          {
+            id: LEVELS_ROW, label: "task levels", currentValue: levelsValue(config.levels),
+            description: "Models for easy, medium and hard tasks, in order of preference: delegation uses the first one available. Enter to choose a level.",
+            submenu: (_current: string, close: (value?: string) => void) => new LevelChooser(() => config.levels, (level, back) => new LevelEditor(level, config.levels[level] ?? [], ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), () => back()), close),
+          },
         ];
         const list = new SettingsList(items, items.length, getSettingsListTheme(), (id, value) => {
-          // A level row's value only reports its editor's saves.
-          if ((TASK_LEVELS as readonly string[]).includes(id)) { tui.requestRender(); return; }
+          // The levels row's value only reports its submenu's saves.
+          if (id === LEVELS_ROW) { tui.requestRender(); return; }
           // The file may have changed since the list opened: the toggle is applied to what it holds now.
           if (!reload()) { list.updateValue(id, value === "on" ? "off" : "on"); ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); tui.requestRender(); return; }
           const before = config;
