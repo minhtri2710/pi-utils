@@ -171,12 +171,22 @@ export default function (pi: ExtensionAPI) {
       };
       await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
         const border = new DynamicBorder((text) => theme.fg("border", text));
+        // pi-tui 1.10.0's SettingsList does not forward focus to its submenu, so the open chooser is tracked here to pass focus
+        // on to its ModelPicker. Forward through the list instead once SettingsList forwards focus to its submenu.
+        let chooser: LevelChooser | undefined, focused = false;
         const items = [
           ...FEATURES.map((feature) => ({ id: feature.id, label: feature.label, description: feature.description, currentValue: config[feature.id].enabled ? "on" : "off", values: ["off", "on"] })),
           {
             id: LEVELS_ROW, label: "task levels", currentValue: levelsValue(config.levels),
             description: "Models for easy, medium and hard tasks, in order of preference: delegation uses the first one available. Enter to choose a level.",
-            submenu: (_current: string, close: (value?: string) => void) => new LevelChooser(() => config.levels, (level, back) => new LevelEditor(level, config.levels[level] ?? [], ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), () => back(), Math.max(1, Math.min(10, (tui.terminal?.rows ?? 24) - 9))), close),
+            submenu: (_current: string, close: (value?: string) => void) => {
+              const opened = new LevelChooser(() => config.levels, (level, back) => new LevelEditor(level, config.levels[level] ?? [], ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), () => back(), Math.max(1, Math.min(10, (tui.terminal?.rows ?? 24) - 9))), (value) => {
+                if (chooser === opened) chooser = undefined;
+                close(value);
+              });
+              opened.focused = focused;
+              return chooser = opened;
+            },
           },
         ];
         const list = new SettingsList(items, items.length, getSettingsListTheme(), (id, value) => {
@@ -190,6 +200,11 @@ export default function (pi: ExtensionAPI) {
           tui.requestRender();
         }, () => done());
         return {
+          get focused() { return focused; },
+          set focused(value: boolean) {
+            focused = value;
+            if (chooser) chooser.focused = value;
+          },
           handleInput: (data: string) => list.handleInput(data),
           render: (width: number) => {
             const [line] = border.render(width);

@@ -1,6 +1,6 @@
 import { getSelectListTheme, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
-import { getKeybindings, matchesKey, truncateToWidth, type Component } from "@earendil-works/pi-tui";
+import { getKeybindings, isFocusable, matchesKey, truncateToWidth, type Component, type Focusable } from "@earendil-works/pi-tui";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import { TASK_LEVELS, type LevelEntry, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 
@@ -32,7 +32,8 @@ const KEYS = { add: "a", remove: ["d", "delete"], up: "shift+up", down: "shift+d
  * One level's models in preference order, with a cursor. Each change is saved at once through `save`; the list then shows what the file holds.
  * Saved models the registry no longer offers stay listed. Escape closes it with the row's new value.
  */
-export class LevelEditor implements Component {
+export class LevelEditor implements Component, Focusable {
+  private focus = false;
   private selected = 0;
   private scroll = 0;
   private maxVisible: number;
@@ -46,6 +47,12 @@ export class LevelEditor implements Component {
   constructor(level: TaskLevel, entries: LevelEntry[], models: string[], save: SaveLevel, done: (value: string) => void, maxVisible = 10) {
     this.level = level; this.entries = entries; this.models = models; this.save = save; this.done = done;
     this.maxVisible = Math.max(1, maxVisible);
+  }
+  /** Focus goes to the open picker's search line. */
+  get focused() { return this.focus; }
+  set focused(value: boolean) {
+    this.focus = value;
+    if (this.picker) this.picker.focused = value;
   }
   /** Saves `edit` and keeps the cursor on `model` when it is still listed. */
   private apply(edit: LevelEdit, model?: string) {
@@ -79,6 +86,7 @@ export class LevelEditor implements Component {
         this.picker = undefined;
         if (model) this.apply((entries) => entries.some((entry) => entry.model === model) ? entries : [...entries, { model }], model);
       });
+      this.picker.focused = this.focus;
     }
     else if (KEYS.remove.some((key) => matchesKey(data, key))) { if (current) this.apply((entries) => entries.filter((entry) => entry.model !== current.model)); }
     else if (matchesKey(data, KEYS.thinking)) {
@@ -118,7 +126,8 @@ export class LevelEditor implements Component {
  * The three levels, each with its current value. Enter opens the editor `open` returns for the level under the cursor, until it calls its
  * `close`; the list then shows the saved values. Escape closes the list with the row's new summary.
  */
-export class LevelChooser implements Component {
+export class LevelChooser implements Component, Focusable {
+  private focus = false;
   private selected = 0;
   private editor: Component | undefined;
   private levels: () => LevelsConfig;
@@ -127,13 +136,23 @@ export class LevelChooser implements Component {
   constructor(levels: () => LevelsConfig, open: (level: TaskLevel, close: () => void) => Component, done: (value: string) => void) {
     this.levels = levels; this.open = open; this.done = done;
   }
+  /** Focus goes to the open editor. */
+  get focused() { return this.focus; }
+  set focused(value: boolean) {
+    this.focus = value;
+    const editor = this.editor ?? null;
+    if (isFocusable(editor)) editor.focused = value;
+  }
   handleInput(data: string) {
     if (this.editor) { this.editor.handleInput?.(data); return; }
     const kb = getKeybindings();
     if (kb.matches(data, "tui.select.cancel")) this.done(levelsValue(this.levels()));
     else if (kb.matches(data, "tui.select.up")) this.selected = (this.selected + TASK_LEVELS.length - 1) % TASK_LEVELS.length;
     else if (kb.matches(data, "tui.select.down")) this.selected = (this.selected + 1) % TASK_LEVELS.length;
-    else if (kb.matches(data, "tui.select.confirm")) this.editor = this.open(TASK_LEVELS[this.selected]!, () => { this.editor = undefined; });
+    else if (kb.matches(data, "tui.select.confirm")) {
+      this.editor = this.open(TASK_LEVELS[this.selected]!, () => { this.editor = undefined; });
+      this.focused = this.focus;
+    }
   }
   render(width: number) {
     if (this.editor) return this.editor.render(width);

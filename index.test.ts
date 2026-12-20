@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { modelLoad, readLevels, resetModelLoad } from "@minhtri2710/pi-durable-shared/levels";
 import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { FEATURES } from "./config.ts";
@@ -148,7 +148,7 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   const commands: Record<string, any> = {};
   utils({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerTool: () => {} } as never);
   const notes: string[] = [];
-  let view: { handleInput(data: string): void; render(width: number): string[] } | undefined;
+  let view: { focused: boolean; handleInput(data: string): void; render(width: number): string[] } | undefined;
   const ctx = {
     mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: Function) => { view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, {}, () => {}); } },
     modelRegistry: { getAvailable: () => [{ provider: "a", id: "big" }, { provider: "a", id: "small" }] },
@@ -158,8 +158,11 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   const [down, enter, escape, shiftUp] = ["\x1b[B", "\r", "\x1b", "\x1b[1;2A"];
   const easy = () => onDisk().levels?.easy;
 
+  view!.focused = true;
   keys(...FEATURES.map(() => down), enter, enter);
-  keys("a", "small", enter);
+  keys("a");
+  assert.ok(view!.render(80).join("\n").includes(CURSOR_MARKER), "focus reaches the picker's search line through the list's submenu");
+  keys("small", enter);
   keys("a", enter);
   assert.deepEqual(easy(), [{ model: "a/small" }, { model: "a/big" }], "the picker leaves out a/small, so the next pick is a/big");
   keys(shiftUp);
