@@ -1,4 +1,4 @@
-import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
+import { getSelectListTheme, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { getKeybindings, matchesKey, truncateToWidth, type Component } from "@earendil-works/pi-tui";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
@@ -75,7 +75,7 @@ export class LevelEditor implements Component {
     else if (kb.matches(data, "tui.select.down")) { if (this.entries.length) this.selected = (this.selected + 1) % this.entries.length; }
     else if (matchesKey(data, KEYS.add)) {
       const choices = this.models.filter((model) => !this.entries.some((entry) => entry.model === model));
-      this.picker = new ModelPicker(choices, (model) => {
+      this.picker = new ModelPicker(choices, getSelectListTheme(), (model) => {
         this.picker = undefined;
         if (model) this.apply((entries) => entries.some((entry) => entry.model === model) ? entries : [...entries, { model }], model);
       });
