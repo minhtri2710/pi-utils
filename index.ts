@@ -10,12 +10,11 @@ import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
 import { registerToolOutput } from "./tool-output.ts";
 import { clearModelBusy, formatLevelsPrompt, markModelBusy, parseLevels, registerLevelsProvider, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { reloadGrace } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, writeLevel, type Config, type FeatureId } from "./config.ts";
 import { entryText, LevelChooser, LevelEditor, levelsValue, type LevelEdit } from "./level-editor.ts";
 
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
-/** How long after a reload this instance's worker extensions and levels provider stay registered: a next instance replaces them sooner; none does when the reload disabled pi-utils. */
-export const RELOAD_GRACE_MS = 5_000;
 const LEVELS_ROW = "levels";
 const LEVELS_USAGE = "/utils levels | /utils level <easy|medium|hard> add <provider/id> [thinking] | remove <provider/id> | clear";
 
@@ -86,24 +85,14 @@ export default function (pi: ExtensionAPI) {
   // Registered at load, and again by each session start: a shutdown that is no reload withdraws the worker guides and the
   // levels provider. A reload withdraws them after RELOAD_GRACE_MS, which leaves a next instance's registration in place and
   // removes them when the reload disabled pi-utils, so other extensions see levels only while pi-utils is loaded.
-  let unregisterGuide: (() => void) | undefined;
-  let unregisterReadGuard: (() => void) | undefined;
-  let unregisterLevels: (() => void) | undefined;
-  let withdrawTimer: ReturnType<typeof setTimeout> | undefined;
-  const withdrawGuide = () => {
-    clearTimeout(withdrawTimer);
-    withdrawTimer = undefined;
-    unregisterGuide?.(); unregisterGuide = undefined;
-    unregisterReadGuard?.(); unregisterReadGuard = undefined;
-    unregisterLevels?.(); unregisterLevels = undefined;
-  };
-  const offerGuide = () => {
-    clearTimeout(withdrawTimer);
-    withdrawTimer = undefined;
-    unregisterGuide ??= registerWorkerCodemodeGuide(() => { reload(); return config.codemodeGuide.enabled; });
-    unregisterReadGuard ??= registerWorkerReadGuard();
-    unregisterLevels ??= registerLevelsProvider(() => { reload(); return config.levels; });
-  };
+  const offered = reloadGrace(() => {
+    const unregister = [
+      registerWorkerCodemodeGuide(() => { reload(); return config.codemodeGuide.enabled; }),
+      registerWorkerReadGuard(),
+      registerLevelsProvider(() => { reload(); return config.levels; }),
+    ];
+    return () => { for (const item of unregister) item(); };
+  });
 
   // The session's own run counts as load on its model, so a level picks another model for workers while it runs.
   // Each turn renews it, a model change moves it, and the run's end or a shutdown clears it.
@@ -123,12 +112,11 @@ export default function (pi: ExtensionAPI) {
     if (ctx?.sessionManager) clearModelBusy(mainKey(ctx));
   };
 
-  pi.on("session_start", async (_event, ctx) => { clearMain(); fallback.listen(() => ctx.sessionManager.getSessionId()); offerGuide(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
+  pi.on("session_start", async (_event, ctx) => { clearMain(); fallback.listen(() => ctx.sessionManager.getSessionId()); offered.offer(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
   pi.on("session_shutdown", async (event, ctx?: ExtensionContext) => {
     clearMain(ctx);
     fallback.stop();
-    if (event.reason !== "reload") withdrawGuide();
-    else { clearTimeout(withdrawTimer); withdrawTimer = setTimeout(withdrawGuide, RELOAD_GRACE_MS); withdrawTimer.unref?.(); }
+    offered.shutdown(event.reason);
   });
 
   registerCompact(pi, (ctx) => { reload((message, level) => ctx.ui.notify(message, level)); return config; });
@@ -136,7 +124,7 @@ export default function (pi: ExtensionAPI) {
   registerReadGuard(pi);
   registerToolOutput(pi, () => { reload(); return { bashOutput: config.bashOutput.enabled, editDiff: config.editDiff.enabled, imagePath: config.imagePath.enabled }; });
   const fallback = registerModelFallback(pi, () => { reload(); return { enabled: config.modelFallback.enabled, levels: config.levels }; });
-  offerGuide();
+  offered.offer();
 
   pi.on("agent_start", async (_event, ctx) => { running = true; markMain(ctx); });
   pi.on("turn_start", async (_event, ctx) => markMain(ctx));

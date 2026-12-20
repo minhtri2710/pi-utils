@@ -5,7 +5,8 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { modelLoad, readLevels, resetModelLoad } from "@minhtri2710/pi-durable-shared/levels";
 import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { FEATURES } from "./config.ts";
-import utils, { RELOAD_GRACE_MS } from "./index.ts";
+import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
+import utils from "./index.ts";
 
 test("after a reload the worker extensions are withdrawn unless a next instance registered its own", (t) => {
   const ours = () => workerExtensions().filter((item) => item.name.startsWith("workers.ext.pi-utils-"));
