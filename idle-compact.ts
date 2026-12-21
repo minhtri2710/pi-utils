@@ -23,7 +23,7 @@ export function shouldIdleCompact(state: { config: IdleCompactConfig; idle: bool
  * summary instead of reprocessing the whole context. One timer, armed at `agent_settled` and at each `cache_warming_decision`
  * whose action is "warm" while idle (the refresh follows at once; a later extension may still override it, which the event does
  * not show, so the timer then counts from a refresh that did not happen), and cancelled by `agent_start`, `model_select`,
- * `session_start` and `session_shutdown`. The TTL is the model's `promptCache` for the retention in PI_CACHE_RETENTION (Pi's own rule). The config
+ * `session_start`, `session_tree` and `session_shutdown`. The TTL is the model's `promptCache` for the retention in PI_CACHE_RETENTION (Pi's own rule). The config
  * is read again when the timer fires; a failed compaction is reported and not retried.
  */
 export function registerIdleCompact(pi: ExtensionAPI, getConfig: () => IdleCompactConfig) {
@@ -53,5 +53,6 @@ export function registerIdleCompact(pi: ExtensionAPI, getConfig: () => IdleCompa
   pi.on("agent_start", async () => cancel());
   pi.on("model_select", async () => cancel());
   pi.on("session_start", async () => cancel());
+  pi.on("session_tree", async () => cancel());
   pi.on("session_shutdown", async () => cancel());
 }
