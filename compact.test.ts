@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { initTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getKeybindings } from "@earendil-works/pi-tui";
 import { buildPrompt, extractSummary, failure, fileLists, formatFiles, overrideNotice } from "./compact.ts";
 import { readConfig, writeEnabled } from "./config.ts";
 
@@ -85,7 +86,7 @@ let settings: Record<string, unknown> = {};
 const load = async () => {
   const { default: extension } = await import("./index.ts");
   const handlers: Record<string, unknown> = {}, commands: Record<string, unknown> = {};
-  const api = { getSettings: () => settings, registerTool: () => {}, on: (name: string, handler: unknown) => { handlers[name] = handler; return () => {}; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; } } as unknown as ExtensionAPI;
+  const api = { getSettings: () => settings, getAllTools: () => [], registerTool: () => {}, on: (name: string, handler: unknown) => { handlers[name] = handler; return () => {}; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; } } as unknown as ExtensionAPI;
   const invoke = (registration: Record<string, unknown>, name: string, args: unknown[]) => {
     const value = registration[name];
     const handler = value && typeof value === "object" && "handler" in value ? value.handler : value;
@@ -151,7 +152,7 @@ test("/utils rolls back its selected value when saving fails", { skip: process.g
   let rendered = "";
   const ctx = { mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: unknown) => {
     if (typeof factory !== "function") throw new Error("Expected custom component factory");
-    const component = Reflect.apply(factory, undefined, [{ requestRender() {} }, { fg: (_color: string, text: string) => text }, {}, () => {}]) as { handleInput(data: string): void; render(width: number): readonly string[] };
+    const component = Reflect.apply(factory, undefined, [{ requestRender() {} }, { fg: (_color: string, text: string) => text }, getKeybindings(), () => {}]) as { handleInput(data: string): void; render(width: number): readonly string[] };
     chmodSync(dir, 0o500);
     try { component.handleInput(" "); rendered = component.render(80).join("\n").replace(/\u001b\[[0-9;]*m/gu, ""); }
     finally { chmodSync(dir, 0o700); }
@@ -279,7 +280,7 @@ async function compactWith(t: { after(fn: () => void): void }, answers: unknown[
   const usages: unknown[] = [], notes: string[] = [], prompts: string[] = [];
   const { default: utils } = await import("./index.ts");
   const handlers: Record<string, Function> = {};
-  utils({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerTool: () => {}, getSettings: () => settings, appendUsage: (u: unknown) => { usages.push(u); } } as never);
+  utils({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: () => {}, registerTool: () => {}, getAllTools: () => [], getSettings: () => settings, appendUsage: (u: unknown) => { usages.push(u); } } as never);
   const ctx: any = {
     ui: { notify: (msg: string) => notes.push(msg) },
     model: { id: "m", provider: "p", reasoning: false },

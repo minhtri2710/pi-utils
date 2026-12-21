@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, getKeybindings, KeybindingsManager, stripTerminalSequences, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { modelLoad, readLevels, resetModelLoad } from "@minhtri2710/pi-durable-shared/levels";
 import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { FEATURES } from "./config.ts";
@@ -101,7 +101,7 @@ test("the session's own run counts as load on its model while it runs, follows a
   resetModelLoad();
   t.after(resetModelLoad);
   const handlers: Record<string, Function[]> = {};
-  utils({ on: (name: string, fn: Function) => { (handlers[name] ??= []).push(fn); }, registerCommand: () => {}, registerTool: () => {}, getSettings: () => ({}) } as never);
+  utils({ on: (name: string, fn: Function) => { (handlers[name] ??= []).push(fn); }, registerCommand: () => {}, registerTool: () => {}, getAllTools: () => [], getSettings: () => ({}) } as never);
   const fire = async (name: string, ctx: object) => { for (const fn of handlers[name] ?? []) await fn({ type: name, reason: "quit" }, ctx); };
   const ctx = { cwd: process.cwd(), model: { provider: "p", id: "astra" }, sessionManager: { getSessionId: () => "main-1" }, ui: { notify() {} } } as any;
   const load = () => Object.fromEntries(modelLoad());
@@ -149,11 +149,13 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   utils({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerTool: () => {} } as never);
   const notes: string[] = [];
   let view: { focused: boolean; handleInput(data: string): void; render(width: number): string[] } | undefined;
+  let customOptions: { blocked?: { kind: string; message: string } } | undefined;
   const ctx = {
-    mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: Function) => { view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, {}, () => {}); } },
+    mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: Function, options?: { blocked?: { kind: string; message: string } }) => { customOptions = options; view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, getKeybindings(), () => {}); } },
     modelRegistry: { getAvailable: () => [{ provider: "a", id: "big" }, { provider: "a", id: "small" }] },
   };
   await commands.utils.handler("", ctx);
+  assert.deepEqual(customOptions?.blocked, { kind: "question", message: "Configure pi-utils" });
   const keys = (...data: string[]) => { for (const item of data) view!.handleInput(item); };
   const [down, enter, escape, shiftUp] = ["\x1b[B", "\r", "\x1b", "\x1b[1;2A"];
   const easy = () => onDisk().levels?.easy;
@@ -211,6 +213,32 @@ test("LevelEditor scrolls long model lists to stay within its viewport", async (
   editor.handleInput(down);
   assert.deepEqual(visible(), ["a/m00", "a/m01", "a/m02", "a/m03", "a/m04"]);
   assert.match(lines(), /\(1\/20\)/);
+});
+
+test("LevelChooser and LevelEditor honor injected keybindings instead of global getKeybindings()", async () => {
+  initTheme();
+  const { LevelChooser, LevelEditor } = await import("./level-editor.ts");
+  const customKb = new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.cancel": "ctrl+q", "tui.select.down": "j", "tui.select.confirm": "enter" });
+  let closedWith: string | undefined;
+  let editorClosed = false;
+  const chooser = new LevelChooser(
+    () => ({ easy: [{ model: "a/1" }, { model: "a/2" }] }),
+    (level, close) => new LevelEditor(level, [{ model: "a/1" }, { model: "a/2" }], ["a/1", "a/2"], () => undefined, () => { editorClosed = true; close(); }, 10, customKb),
+    (value) => { closedWith = value; },
+    customKb,
+  );
+  assert.match(stripTerminalSequences(chooser.render(80).join("\n")), /ctrl\+q back/);
+  chooser.handleInput("\r");
+  assert.match(stripTerminalSequences(chooser.render(80).join("\n")), /ctrl\+q back/);
+  // Standard escape should NOT close when cancel is remapped to ctrl+q.
+  chooser.handleInput("\x1b");
+  assert.equal(editorClosed, false);
+  // ctrl+q closes the editor, then closes the chooser.
+  chooser.handleInput("\x11");
+  assert.equal(editorClosed, true);
+  assert.equal(closedWith, undefined);
+  chooser.handleInput("\x11");
+  assert.equal(closedWith, "easy 2");
 });
 
 test("reload caches pi-utils.json by (mtimeMs, size, ino), handles ENOENT cleanly, and picks up edits immediately", async (t) => {

@@ -1,6 +1,6 @@
-import { retryAssistantCall, uuidv7, type AssistantMessage, type Message, type RetryPolicy } from "@earendil-works/pi-ai";
+import { contentText, retryAssistantCall, uuidv7, type AssistantMessage, type Message, type RetryPolicy } from "@earendil-works/pi-ai";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
-import { convertToLlm, serializeConversation, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, getLatestCompactionEntry, serializeConversation, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Config } from "./config.ts";
 
 const PROMPT_HEAD = `CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.
@@ -269,13 +269,13 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
         recordDiscardedUsage(response);
         return fail("the model tried to call a tool");
       }
-      const summary = extractSummary(response.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"));
+      const summary = extractSummary(contentText(response.content));
       if (!summary) {
         recordDiscardedUsage(response);
         return fail("the summary was empty");
       }
-      const previous = branchEntries.findLast((entry) => entry.type === "compaction") as { details?: Details } | undefined;
-      const files = fileLists(preparation.fileOps, previous?.details);
+      const previous = getLatestCompactionEntry(branchEntries);
+      const files = fileLists(preparation.fileOps, previous?.details as Details);
       ours = summary + formatFiles(files);
       return {
         compaction: {

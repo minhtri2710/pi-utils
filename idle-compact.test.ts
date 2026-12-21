@@ -13,6 +13,8 @@ test("the delay is 90% of the cache TTL, and no TTL or one below the minimum get
   assert.equal(idleCompactDelayMs(1_800_000, 1800), 1_620_000, "the minimum itself counts");
   assert.equal(idleCompactDelayMs(300_000, 1800), undefined, "the 5-minute tier is skipped");
   assert.equal(idleCompactDelayMs(undefined, 1800), undefined);
+  assert.equal(idleCompactDelayMs(60_000, 0), 50_000, "preserves a 10s margin on short TTLs");
+  assert.equal(idleCompactDelayMs(10_000, 0), undefined, "refuses TTLs with no 10s margin");
 });
 
 test("compaction needs the feature on, an idle Pi with nothing queued, and at least minTokens", () => {
@@ -67,7 +69,7 @@ test("the timer compacts 90% of the TTL after the run settled, a warm refresh mo
 test("a new run, a model change or a shutdown cancels the timer; a busy Pi compacts nothing and a failure is not retried", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   retention(t, "long");
-  for (const event of ["agent_start", "model_select", "session_start", "session_shutdown"]) {
+  for (const event of ["agent_start", "model_select", "session_start", "session_tree", "session_shutdown"]) {
     const s = setup({ long: 3600 });
     s.handlers.agent_settled!({}, s.ctx);
     s.handlers[event]!({}, s.ctx);

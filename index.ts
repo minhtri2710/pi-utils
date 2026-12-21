@@ -10,6 +10,7 @@ import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
 import { registerToolOutput } from "./tool-output.ts";
 import { clearModelBusy, formatLevelsPrompt, markModelBusy, parseLevels, registerLevelsProvider, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { reloadGrace } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, writeLevel, type Config, type FeatureId } from "./config.ts";
 import { entryText, LevelChooser, LevelEditor, levelsValue, type LevelEdit } from "./level-editor.ts";
@@ -38,8 +39,8 @@ export function editLevel(levels: LevelsConfig, args: string[], known: (provider
   }
   if (action !== "add" || model === undefined) throw new Error(`Use ${LEVELS_USAGE}`);
   const [entry] = parseLevels({ [level!]: [{ model, ...(thinking !== undefined ? { thinking } : {}) }] }, "the command")[level as TaskLevel]!;
-  const slash = model.indexOf("/");
-  if (!known(model.slice(0, slash), model.slice(slash + 1))) throw new Error(`Unknown model ${model}; it is not written to ${file}`);
+  const parsed = parseModel(model);
+  if (!parsed || !known(parsed.provider, parsed.modelId)) throw new Error(`Unknown model ${model}; it is not written to ${file}`);
   // Adding a model already in the level updates its thinking and keeps its place in the order and its max.
   const at = current.findIndex((item) => item.model === model);
   return { level: level as TaskLevel, entries: at < 0 ? [...current, entry!] : current.map((item, index) => index === at ? { ...entry!, ...(item.max !== undefined ? { max: item.max } : {}) } : item) };
@@ -112,7 +113,8 @@ export default function (pi: ExtensionAPI) {
     if (ctx?.sessionManager) clearModelBusy(mainKey(ctx));
   };
 
-  pi.on("session_start", async (_event, ctx) => { clearMain(); fallback.listen(() => ctx.sessionManager.getSessionId()); offered.offer(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
+  let ownReadPath: string | undefined;
+  pi.on("session_start", async (_event, ctx) => { clearMain(); fallback.listen(() => ctx.sessionManager.getSessionId()); offered.offer(); ownReadPath = registerReadDescription(pi, ctx, ownReadPath) ?? ownReadPath; reload((message, level) => ctx.ui.notify(message, level)); });
   pi.on("session_shutdown", async (event, ctx?: ExtensionContext) => {
     clearMain(ctx);
     fallback.stop();
@@ -169,7 +171,7 @@ export default function (pi: ExtensionAPI) {
         if (!reload(undefined, true)) { ctx.ui.notify(`pi-utils: ${loadError}`, "error"); return undefined; }
         return config.levels[level] ?? [];
       };
-      await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
+      await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
         const border = new DynamicBorder((text) => theme.fg("border", text));
         // pi-tui 1.10.0's SettingsList does not forward focus to its submenu, so the open chooser is tracked here to pass focus
         // on to its ModelPicker. Forward through the list instead once SettingsList forwards focus to its submenu.
@@ -180,10 +182,10 @@ export default function (pi: ExtensionAPI) {
             id: LEVELS_ROW, label: "task levels", currentValue: levelsValue(config.levels),
             description: "Models for easy, medium and hard tasks, in order of preference: delegation uses the first one available. Enter to choose a level.",
             submenu: (_current: string, close: (value?: string) => void) => {
-              const opened = new LevelChooser(() => config.levels, (level, back) => new LevelEditor(level, config.levels[level] ?? [], ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), () => back(), Math.max(1, Math.min(10, (tui.terminal?.rows ?? 24) - 9))), (value) => {
+              const opened = new LevelChooser(() => config.levels, (level, back) => new LevelEditor(level, config.levels[level] ?? [], ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), () => back(), Math.max(1, Math.min(10, (tui.terminal?.rows ?? 24) - 9)), keybindings), (value) => {
                 if (chooser === opened) chooser = undefined;
                 close(value);
-              });
+              }, keybindings);
               opened.focused = focused;
               return chooser = opened;
             },
@@ -212,7 +214,7 @@ export default function (pi: ExtensionAPI) {
           },
           invalidate: () => list.invalidate(),
         };
-      });
+      }, { blocked: { kind: "question", message: "Configure pi-utils" } });
     },
   });
 }

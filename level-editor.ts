@@ -1,6 +1,6 @@
 import { getSelectListTheme, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
-import { getKeybindings, isFocusable, matchesKey, truncateToWidth, type Component, type Focusable } from "@earendil-works/pi-tui";
+import { getKeybindings, isFocusable, matchesKey, truncateToWidth, type Component, type Focusable, type KeybindingsManager } from "@earendil-works/pi-tui";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import { TASK_LEVELS, type LevelEntry, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 
@@ -44,9 +44,10 @@ export class LevelEditor implements Component, Focusable {
   private models: string[];
   private save: SaveLevel;
   private done: (value: string) => void;
-  constructor(level: TaskLevel, entries: LevelEntry[], models: string[], save: SaveLevel, done: (value: string) => void, maxVisible = 10) {
+  private keybindings: KeybindingsManager;
+  constructor(level: TaskLevel, entries: LevelEntry[], models: string[], save: SaveLevel, done: (value: string) => void, maxVisible = 10, keybindings: KeybindingsManager = getKeybindings()) {
     this.level = level; this.entries = entries; this.models = models; this.save = save; this.done = done;
-    this.maxVisible = Math.max(1, maxVisible);
+    this.maxVisible = Math.max(1, maxVisible); this.keybindings = keybindings;
   }
   /** Focus goes to the open picker's search line. */
   get focused() { return this.focus; }
@@ -73,7 +74,7 @@ export class LevelEditor implements Component, Focusable {
   }
   handleInput(data: string) {
     if (this.picker) { this.picker.handleInput(data); return; }
-    const kb = getKeybindings();
+    const kb = this.keybindings;
     const current = this.entries[this.selected];
     if (matchesKey(data, KEYS.up)) { if (current) this.move(current.model, -1); }
     else if (matchesKey(data, KEYS.down)) { if (current) this.move(current.model, 1); }
@@ -115,7 +116,7 @@ export class LevelEditor implements Component, Focusable {
       this.scroll = 0;
       rows = [theme.hint("  No models: this level is not set")];
     }
-    const cancel = getKeybindings().getKeys("tui.select.cancel").join("/");
+    const cancel = this.keybindings.getKeys("tui.select.cancel").join("/");
     const hint = `${KEYS.add} add · ${KEYS.remove.join("/")} remove · ${KEYS.up}/${KEYS.down} move · ${KEYS.thinking} thinking · ${cancel} back`;
     return [title, "", ...rows, "", theme.hint(`  ${hint}`)].map((line) => truncateToWidth(line, width));
   }
@@ -133,8 +134,9 @@ export class LevelChooser implements Component, Focusable {
   private levels: () => LevelsConfig;
   private open: (level: TaskLevel, close: () => void) => Component;
   private done: (value: string) => void;
-  constructor(levels: () => LevelsConfig, open: (level: TaskLevel, close: () => void) => Component, done: (value: string) => void) {
-    this.levels = levels; this.open = open; this.done = done;
+  private keybindings: KeybindingsManager;
+  constructor(levels: () => LevelsConfig, open: (level: TaskLevel, close: () => void) => Component, done: (value: string) => void, keybindings: KeybindingsManager = getKeybindings()) {
+    this.levels = levels; this.open = open; this.done = done; this.keybindings = keybindings;
   }
   /** Focus goes to the open editor. */
   get focused() { return this.focus; }
@@ -145,7 +147,7 @@ export class LevelChooser implements Component, Focusable {
   }
   handleInput(data: string) {
     if (this.editor) { this.editor.handleInput?.(data); return; }
-    const kb = getKeybindings();
+    const kb = this.keybindings;
     if (kb.matches(data, "tui.select.cancel")) this.done(levelsValue(this.levels()));
     else if (kb.matches(data, "tui.select.up")) this.selected = (this.selected + TASK_LEVELS.length - 1) % TASK_LEVELS.length;
     else if (kb.matches(data, "tui.select.down")) this.selected = (this.selected + 1) % TASK_LEVELS.length;
@@ -159,7 +161,7 @@ export class LevelChooser implements Component, Focusable {
     const theme = getSettingsListTheme();
     const levels = this.levels();
     const rows = TASK_LEVELS.map((level, index) => `${index === this.selected ? theme.cursor : "  "}${theme.value(`${level}: ${levelValue(levels[level])}`, index === this.selected)}`);
-    const cancel = getKeybindings().getKeys("tui.select.cancel").join("/");
+    const cancel = this.keybindings.getKeys("tui.select.cancel").join("/");
     return ["Task levels: models by difficulty", "", ...rows, "", theme.hint(`  enter edit · ${cancel} back`)].map((line) => truncateToWidth(line, width));
   }
   invalidate() { this.editor?.invalidate?.(); }
