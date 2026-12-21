@@ -149,11 +149,13 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   utils({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerTool: () => {} } as never);
   const notes: string[] = [];
   let view: { focused: boolean; handleInput(data: string): void; render(width: number): string[] } | undefined;
+  let customOptions: { blocked?: { kind: string; message: string } } | undefined;
   const ctx = {
-    mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: Function) => { view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, getKeybindings(), () => {}); } },
+    mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: Function, options?: { blocked?: { kind: string; message: string } }) => { customOptions = options; view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, getKeybindings(), () => {}); } },
     modelRegistry: { getAvailable: () => [{ provider: "a", id: "big" }, { provider: "a", id: "small" }] },
   };
   await commands.utils.handler("", ctx);
+  assert.deepEqual(customOptions?.blocked, { kind: "question", message: "Configure pi-utils" });
   const keys = (...data: string[]) => { for (const item of data) view!.handleInput(item); };
   const [down, enter, escape, shiftUp] = ["\x1b[B", "\r", "\x1b", "\x1b[1;2A"];
   const easy = () => onDisk().levels?.easy;

@@ -214,7 +214,7 @@ export default function (pi: ExtensionAPI) {
           },
           invalidate: () => list.invalidate(),
         };
-      });
+      }, { blocked: { kind: "question", message: "Configure pi-utils" } });
     },
   });
 }
