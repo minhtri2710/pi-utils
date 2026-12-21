@@ -10,6 +10,7 @@ import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
 import { registerToolOutput } from "./tool-output.ts";
 import { clearModelBusy, formatLevelsPrompt, markModelBusy, parseLevels, registerLevelsProvider, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { reloadGrace } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, writeLevel, type Config, type FeatureId } from "./config.ts";
 import { entryText, LevelChooser, LevelEditor, levelsValue, type LevelEdit } from "./level-editor.ts";
@@ -38,8 +39,8 @@ export function editLevel(levels: LevelsConfig, args: string[], known: (provider
   }
   if (action !== "add" || model === undefined) throw new Error(`Use ${LEVELS_USAGE}`);
   const [entry] = parseLevels({ [level!]: [{ model, ...(thinking !== undefined ? { thinking } : {}) }] }, "the command")[level as TaskLevel]!;
-  const slash = model.indexOf("/");
-  if (!known(model.slice(0, slash), model.slice(slash + 1))) throw new Error(`Unknown model ${model}; it is not written to ${file}`);
+  const parsed = parseModel(model);
+  if (!parsed || !known(parsed.provider, parsed.modelId)) throw new Error(`Unknown model ${model}; it is not written to ${file}`);
   // Adding a model already in the level updates its thinking and keeps its place in the order and its max.
   const at = current.findIndex((item) => item.model === model);
   return { level: level as TaskLevel, entries: at < 0 ? [...current, entry!] : current.map((item, index) => index === at ? { ...entry!, ...(item.max !== undefined ? { max: item.max } : {}) } : item) };
