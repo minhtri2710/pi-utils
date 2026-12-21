@@ -1,15 +1,12 @@
-import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
+import { getCacheWarmingDelayMs, getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 export type IdleCompactConfig = { enabled: boolean; minTokens: number; minCacheTtlSeconds: number };
 
-/** The idle timer fires at this share of the cache TTL after the cache entry was last written or refreshed, as Pi's cache warming refreshes. */
-export const IDLE_COMPACT_TTL_SHARE = 0.9;
-
-/** When to compact after the cache entry was written: 90% of its TTL, or undefined when the model has no TTL or it is shorter than `minCacheTtlSeconds`. */
+/** When to compact after the cache entry was written: Pi's cache-warming delay (90% of TTL with at least a 10s margin), or undefined when the model has no TTL or it is shorter than `minCacheTtlSeconds`. */
 export function idleCompactDelayMs(ttlMs: number | undefined, minCacheTtlSeconds: number): number | undefined {
   if (ttlMs === undefined || ttlMs < minCacheTtlSeconds * 1000) return undefined;
-  return Math.floor(ttlMs * IDLE_COMPACT_TTL_SHARE);
+  return getCacheWarmingDelayMs(ttlMs);
 }
 
 /** Whether the timer's firing compacts: the feature is on, Pi is idle with nothing queued, and the context holds at least `minTokens` (unknown size never does). */
