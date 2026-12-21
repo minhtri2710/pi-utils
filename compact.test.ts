@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { initTheme, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getKeybindings } from "@earendil-works/pi-tui";
 import { buildPrompt, extractSummary, failure, fileLists, formatFiles, overrideNotice } from "./compact.ts";
 import { readConfig, writeEnabled } from "./config.ts";
 
@@ -151,7 +152,7 @@ test("/utils rolls back its selected value when saving fails", { skip: process.g
   let rendered = "";
   const ctx = { mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: unknown) => {
     if (typeof factory !== "function") throw new Error("Expected custom component factory");
-    const component = Reflect.apply(factory, undefined, [{ requestRender() {} }, { fg: (_color: string, text: string) => text }, {}, () => {}]) as { handleInput(data: string): void; render(width: number): readonly string[] };
+    const component = Reflect.apply(factory, undefined, [{ requestRender() {} }, { fg: (_color: string, text: string) => text }, getKeybindings(), () => {}]) as { handleInput(data: string): void; render(width: number): readonly string[] };
     chmodSync(dir, 0o500);
     try { component.handleInput(" "); rendered = component.render(80).join("\n").replace(/\u001b\[[0-9;]*m/gu, ""); }
     finally { chmodSync(dir, 0o700); }

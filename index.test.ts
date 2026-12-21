@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, getKeybindings, KeybindingsManager, stripTerminalSequences, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { modelLoad, readLevels, resetModelLoad } from "@minhtri2710/pi-durable-shared/levels";
 import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
 import { FEATURES } from "./config.ts";
@@ -150,7 +150,7 @@ test("levels: the /utils level editor saves each change to levels.<level> only, 
   const notes: string[] = [];
   let view: { focused: boolean; handleInput(data: string): void; render(width: number): string[] } | undefined;
   const ctx = {
-    mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: Function) => { view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, {}, () => {}); } },
+    mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: Function) => { view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, getKeybindings(), () => {}); } },
     modelRegistry: { getAvailable: () => [{ provider: "a", id: "big" }, { provider: "a", id: "small" }] },
   };
   await commands.utils.handler("", ctx);
@@ -211,6 +211,32 @@ test("LevelEditor scrolls long model lists to stay within its viewport", async (
   editor.handleInput(down);
   assert.deepEqual(visible(), ["a/m00", "a/m01", "a/m02", "a/m03", "a/m04"]);
   assert.match(lines(), /\(1\/20\)/);
+});
+
+test("LevelChooser and LevelEditor honor injected keybindings instead of global getKeybindings()", async () => {
+  initTheme();
+  const { LevelChooser, LevelEditor } = await import("./level-editor.ts");
+  const customKb = new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.cancel": "ctrl+q", "tui.select.down": "j", "tui.select.confirm": "enter" });
+  let closedWith: string | undefined;
+  let editorClosed = false;
+  const chooser = new LevelChooser(
+    () => ({ easy: [{ model: "a/1" }, { model: "a/2" }] }),
+    (level, close) => new LevelEditor(level, [{ model: "a/1" }, { model: "a/2" }], ["a/1", "a/2"], () => undefined, () => { editorClosed = true; close(); }, 10, customKb),
+    (value) => { closedWith = value; },
+    customKb,
+  );
+  assert.match(stripTerminalSequences(chooser.render(80).join("\n")), /ctrl\+q back/);
+  chooser.handleInput("\r");
+  assert.match(stripTerminalSequences(chooser.render(80).join("\n")), /ctrl\+q back/);
+  // Standard escape should NOT close when cancel is remapped to ctrl+q.
+  chooser.handleInput("\x1b");
+  assert.equal(editorClosed, false);
+  // ctrl+q closes the editor, then closes the chooser.
+  chooser.handleInput("\x11");
+  assert.equal(editorClosed, true);
+  assert.equal(closedWith, undefined);
+  chooser.handleInput("\x11");
+  assert.equal(closedWith, "easy 2");
 });
 
 test("reload caches pi-utils.json by (mtimeMs, size, ino), handles ENOENT cleanly, and picks up edits immediately", async (t) => {
