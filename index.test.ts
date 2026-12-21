@@ -101,7 +101,7 @@ test("the session's own run counts as load on its model while it runs, follows a
   resetModelLoad();
   t.after(resetModelLoad);
   const handlers: Record<string, Function[]> = {};
-  utils({ on: (name: string, fn: Function) => { (handlers[name] ??= []).push(fn); }, registerCommand: () => {}, registerTool: () => {}, getSettings: () => ({}) } as never);
+  utils({ on: (name: string, fn: Function) => { (handlers[name] ??= []).push(fn); }, registerCommand: () => {}, registerTool: () => {}, getAllTools: () => [], getSettings: () => ({}) } as never);
   const fire = async (name: string, ctx: object) => { for (const fn of handlers[name] ?? []) await fn({ type: name, reason: "quit" }, ctx); };
   const ctx = { cwd: process.cwd(), model: { provider: "p", id: "astra" }, sessionManager: { getSessionId: () => "main-1" }, ui: { notify() {} } } as any;
   const load = () => Object.fromEntries(modelLoad());

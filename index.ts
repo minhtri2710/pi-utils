@@ -112,7 +112,8 @@ export default function (pi: ExtensionAPI) {
     if (ctx?.sessionManager) clearModelBusy(mainKey(ctx));
   };
 
-  pi.on("session_start", async (_event, ctx) => { clearMain(); fallback.listen(() => ctx.sessionManager.getSessionId()); offered.offer(); registerReadDescription(pi, ctx); reload((message, level) => ctx.ui.notify(message, level)); });
+  let ownReadPath: string | undefined;
+  pi.on("session_start", async (_event, ctx) => { clearMain(); fallback.listen(() => ctx.sessionManager.getSessionId()); offered.offer(); ownReadPath = registerReadDescription(pi, ctx, ownReadPath) ?? ownReadPath; reload((message, level) => ctx.ui.notify(message, level)); });
   pi.on("session_shutdown", async (event, ctx?: ExtensionContext) => {
     clearMain(ctx);
     fallback.stop();
