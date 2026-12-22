@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createBashToolDefinition, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { readConfig } from "./config.ts";
-import { collapseCarriageReturns, EDIT_DIFF_MAX_CHARS, headTailView, imageNote, registerToolOutput, withEditDiff, type ToolOutputConfig } from "./tool-output.ts";
+import { collapseCarriageReturns, EDIT_DIFF_MAX_CHARS, headTailView, registerToolOutput, withEditDiff, type ToolOutputConfig } from "./tool-output.ts";
 
 const view = (text: string, totalLines: number, maxLines = 30, maxBytes = 300) => {
   const all = Buffer.from(text);
@@ -60,14 +60,9 @@ test("edit diff: appended in full under the cap, cut on a line with a marker ove
   assert.match(out, /\+ {2}1 y+\n[\s\S]*\n\[\.\.\. diff cut at \d+ of 200 lines; read the file to see the rest\]$/);
 });
 
-test("image note: names the path and keeps the mime type and hints", () => {
-  assert.equal(imageNote("Read image file [image/png]\nResized to 800x600", "shots/a.png"), "Read image file shots/a.png [image/png]\nResized to 800x600");
-  assert.equal(imageNote("some text", "a.png"), "some text");
-});
-
 function handler(config: Partial<ToolOutputConfig> = {}) {
   let fn: Function | undefined;
-  registerToolOutput({ on: (_name: string, f: Function) => { fn = f; } } as never, () => ({ bashOutput: true, editDiff: true, imagePath: true, ...config }));
+  registerToolOutput({ on: (_name: string, f: Function) => { fn = f; } } as never, () => ({ bashOutput: true, editDiff: true, ...config }));
   return (event: Record<string, unknown>) => fn!({ type: "tool_result", toolCallId: "c", input: {}, isError: false, ...event } as unknown as ToolResultEvent);
 }
 
@@ -95,28 +90,22 @@ test("bash: a short result only collapses frames; with nothing to change, or the
   assert.equal(await handler({ bashOutput: false })(event), undefined);
 });
 
-test("edit and read: the diff and the path reach the model's text; scripts' read output names the path too; off leaves them", async () => {
+test("edit: the diff reaches the model's text; off leaves it", async () => {
   const edit = { toolName: "edit", content: [{ type: "text", text: "Successfully replaced 1 block(s) in a.ts." }], details: { diff: "-1 a\n+1 b", patch: "" } };
   assert.equal((await handler()(edit)).content[0].text, "Successfully replaced 1 block(s) in a.ts.\n\n-1 a\n+1 b");
   assert.equal(await handler()({ ...edit, isError: true }), undefined);
   assert.equal(await handler({ editDiff: false })(edit), undefined);
-  const image = { type: "image", data: "AAAA", mimeType: "image/png" };
-  const read = { toolName: "read", input: { path: "a.png" }, content: [{ type: "text", text: "Read image file [image/png]" }, image], details: undefined, structuredContent: { type: "image", data: "AAAA", mimeType: "image/png", note: "Read image file [image/png]" } };
-  const patched = await handler()(read);
-  assert.deepEqual(patched, { content: [{ type: "text", text: "Read image file a.png [image/png]" }, image], structuredContent: { ...read.structuredContent, note: "Read image file a.png [image/png]" } });
-  assert.equal(await handler()({ ...read, content: [{ type: "text", text: "text file" }], structuredContent: "text file" }), undefined);
-  assert.equal(await handler({ imagePath: false })(read), undefined);
 });
 
-test("readConfig: bash-output, edit-diff and image-path are on by default, and a non-boolean throws", (t) => {
+test("readConfig: bash-output and edit-diff are on by default, and a non-boolean throws", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pi-utils-output-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "pi-utils.json");
   const config = readConfig(file);
-  assert.deepEqual([config.bashOutput, config.editDiff, config.imagePath], [{ enabled: true }, { enabled: true }, { enabled: true }]);
+  assert.deepEqual([config.bashOutput, config.editDiff], [{ enabled: true }, { enabled: true }]);
   writeFileSync(file, JSON.stringify({ bashOutput: { enabled: false }, editDiff: {} }));
   assert.deepEqual([readConfig(file).bashOutput, readConfig(file).editDiff], [{ enabled: false }, { enabled: true }]);
-  for (const key of ["bashOutput", "editDiff", "imagePath"]) {
+  for (const key of ["bashOutput", "editDiff"]) {
     writeFileSync(file, JSON.stringify({ [key]: { enabled: "yes" } }));
     assert.throws(() => readConfig(file), new RegExp(`${key}\\.enabled`));
     writeFileSync(file, JSON.stringify({ [key]: true }));

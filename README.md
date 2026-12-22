@@ -1,6 +1,6 @@
 # pi-utils
 
-One Pi extension for small utilities, each with its own on/off switch. Run `/utils` to toggle them. The choices are saved in `<agent dir>/pi-utils.json` (usually `~/.pi/agent/pi-utils.json`). Every feature starts off, except model-fallback, idle-compact, bash-output, edit-diff and image-path.
+One Pi extension for small utilities, each with its own on/off switch. Run `/utils` to toggle them. The choices are saved in `<agent dir>/pi-utils.json` (usually `~/.pi/agent/pi-utils.json`). Every feature starts off, except model-fallback, idle-compact, bash-output and edit-diff.
 
 ## Features
 
@@ -67,10 +67,6 @@ Only the model's text changes. A codemode script gets bash's `structuredContent`
 
 On by default; turn it off in `/utils` or with `"editDiff": { "enabled": false }`. Pi tells the model only `Successfully replaced N block(s) in <path>.`; the diff goes to the screen. This appends Pi's own diff of the edit (changed lines with `+`/`-` and line numbers, and a few lines of context) to that text, cut on a line boundary at 3000 characters with a marker. Failed edits are left alone. Edit has no structured output, so scripts see the same text.
 
-### image path
-
-On by default; turn it off in `/utils` or with `"imagePath": { "enabled": false }`. An image `read` tells the model `Read image file [image/png]`, so several images read in a row cannot be told apart. This names the file: `Read image file shots/a.png [image/png]`, in the model's text and in the `note` that codemode scripts receive.
-
 ### read guard
 
 Always on, with no switch in `/utils`. A `read` shows at most 2000 lines or 50KB of a file. A codemode script that took that text for the whole file and wrote it back with `write` would cut the file. So when a script's call to `read` comes back truncated, pi-utils turns it into an error that names the file and the limit, and the script's call rejects instead of resolving with the cut text.
@@ -126,9 +122,6 @@ A level picks its least busy available model. An entry's optional `max` (a posit
     "enabled": true
   },
   "editDiff": {
-    "enabled": true
-  },
-  "imagePath": {
     "enabled": true
   },
   "levels": {

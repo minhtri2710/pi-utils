@@ -124,7 +124,7 @@ export default function (pi: ExtensionAPI) {
   registerCompact(pi, (ctx) => { reload((message, level) => ctx.ui.notify(message, level)); return config; });
   registerCodemodeGuide(pi, (ctx) => { reload(ctx && ((message, level) => ctx.ui.notify(message, level))); return config; });
   registerReadGuard(pi);
-  registerToolOutput(pi, () => { reload(); return { bashOutput: config.bashOutput.enabled, editDiff: config.editDiff.enabled, imagePath: config.imagePath.enabled }; });
+  registerToolOutput(pi, () => { reload(); return { bashOutput: config.bashOutput.enabled, editDiff: config.editDiff.enabled }; });
   const fallback = registerModelFallback(pi, () => { reload(); return { enabled: config.modelFallback.enabled, levels: config.levels }; });
   offered.offer();
 
