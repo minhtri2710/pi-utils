@@ -1,8 +1,7 @@
 import { getSelectListTheme, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { ModelPicker } from "@minhtri2710/pi-durable-shared/model-picker";
 import { getKeybindings, isFocusable, matchesKey, truncateToWidth, type Component, type Focusable, type KeybindingsManager } from "@earendil-works/pi-tui";
-import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
-import { TASK_LEVELS, type LevelEntry, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { MODEL_THINKING_LEVELS, TASK_LEVELS, type LevelEntry, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 
 /** One entry as /utils shows it: the model, and its thinking and max when set. */
 export const entryText = (entry: LevelEntry) => {
