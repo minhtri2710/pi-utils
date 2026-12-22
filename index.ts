@@ -173,7 +173,7 @@ export default function (pi: ExtensionAPI) {
       };
       await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
         const border = new DynamicBorder((text) => theme.fg("border", text));
-        // pi-tui 1.10.0's SettingsList does not forward focus to its submenu, so the open chooser is tracked here to pass focus
+        // pi-tui 1.11.0's SettingsList does not forward focus to its submenu, so the open chooser is tracked here to pass focus
         // on to its ModelPicker. Forward through the list instead once SettingsList forwards focus to its submenu.
         let chooser: LevelChooser | undefined, focused = false;
         const items = [
