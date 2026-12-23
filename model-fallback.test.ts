@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { reportModelFallback, resetDemotedModels } from "@minhtri2710/pi-durable-shared/levels";
-import { FALLBACK_NOTE, MAX_FALLBACKS, registerModelFallback } from "./model-fallback.ts";
+import { failedAnswer, FALLBACK_NOTE, MAX_FALLBACKS, registerModelFallback } from "./model-fallback.ts";
 
 const levels = { medium: [{ model: "p/a" }, { model: "nokey/b" }, { model: "p/c", thinking: "high" as const }], hard: [{ model: "p/c" }, { model: "p/d" }] };
 
@@ -134,4 +134,12 @@ test("readConfig: modelFallback is on by default, can be turned off, and a malfo
   assert.equal(readConfig(file).modelFallback.enabled, false);
   writeFileSync(file, JSON.stringify({ modelFallback: { enabled: "no" } }));
   assert.throws(() => readConfig(file), /modelFallback\.enabled/);
+});
+
+test("a note that lands after the failed answer does not hide it; a user message after it does", () => {
+  const failed = { sourceEntry: { id: "e1" }, messages: [{ role: "assistant", stopReason: "error", errorMessage: "429" }] };
+  const note = { sourceEntry: { id: "n1" }, messages: [{ role: "custom", customType: FALLBACK_NOTE, content: "a worker switched", display: false }] };
+  const user = { sourceEntry: { id: "u2" }, messages: [{ role: "user", content: "hi" }] };
+  assert.deepEqual(failedAnswer([failed, note, note] as never), { entryId: "e1", error: "429" });
+  assert.equal(failedAnswer([failed, user, note] as never), undefined);
 });

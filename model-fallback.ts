@@ -13,7 +13,8 @@ export const MAX_FALLBACKS = 8;
 export function failedAnswer(entries: readonly ProjectedSessionEntry[]): { entryId: string; error: string } | undefined {
   for (let index = entries.length - 1; index >= 0; index--) {
     const message = entries[index]!.messages.at(-1);
-    if (!message) continue;
+    // A note another extension or a worker's switch left during the failing turn is written after its answer.
+    if (!message || message.role === "custom") continue;
     return message.role === "assistant" && message.stopReason === "error" ? { entryId: entries[index]!.sourceEntry.id, error: message.errorMessage ?? "" } : undefined;
   }
   return undefined;
