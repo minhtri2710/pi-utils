@@ -13,7 +13,9 @@ const MIN_DRAFT = 3;
 type Settings = { enabled: boolean; model?: string; levels: LevelsConfig };
 /** What Pi's editor offers beyond the EditorComponent contract. */
 type TextEditor = EditorComponent & { getCursor(): { line: number; col: number }; getLines(): string[]; isShowingAutocomplete(): boolean; insertTextAtCursor(text: string): void; getPaddingX(): number };
-const isTextEditor = (editor: EditorComponent): editor is TextEditor => ["getCursor", "getLines", "isShowingAutocomplete", "insertTextAtCursor", "getPaddingX"].every((method) => typeof (editor as unknown as Record<string, unknown>)[method] === "function");
+const isTextEditor = (editor: EditorComponent): editor is TextEditor =>
+  ["getCursor", "getLines", "isShowingAutocomplete", "insertTextAtCursor", "getPaddingX"].every((
+    method) => typeof (editor as unknown as Record<string, unknown>)[method] === "function");
 
 function atEnd(editor: TextEditor) {
   const lines = editor.getLines(), { line, col } = editor.getCursor();
@@ -21,7 +23,13 @@ function atEnd(editor: TextEditor) {
 }
 
 /** The user's messages of the session, oldest first. */
-const sentMessages = (ctx: ExtensionContext) => ctx.sessionManager.buildContextEntries().flatMap((entry) => entry.type === "message" && entry.message.role === "user" ? [typeof entry.message.content === "string" ? entry.message.content : contentText(entry.message.content)] : []);
+const sentMessages = (ctx: ExtensionContext) =>
+  ctx.sessionManager
+    .buildContextEntries()
+    .flatMap((entry) =>
+      entry.type === "message" && entry.message.role === "user"
+        ? [typeof entry.message.content === "string" ? entry.message.content : contentText(entry.message.content)]
+        : []);
 
 /** Draws `suggestion` after the cursor of the editor's rendered `lines`: its first character under the cursor, what does not fit on rows below. */
 export function withSuggestion(lines: readonly string[], suggestion: string, width: number, paddingX: number, dim: (text: string) => string): readonly string[] {

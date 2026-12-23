@@ -116,7 +116,13 @@ export default function (pi: ExtensionAPI) {
   };
 
   let ownReadPath: string | undefined;
-  pi.on("session_start", async (_event, ctx) => { clearMain(); fallback.listen(() => ctx.sessionManager.getSessionId()); offered.offer(); ownReadPath = registerReadDescription(pi, ctx, ownReadPath) ?? ownReadPath; reload((message, level) => ctx.ui.notify(message, level)); });
+  pi.on("session_start", async (_event, ctx) => {
+    clearMain();
+    fallback.listen(() => ctx.sessionManager.getSessionId());
+    offered.offer();
+    ownReadPath = registerReadDescription(pi, ctx, ownReadPath) ?? ownReadPath;
+    reload((message, level) => ctx.ui.notify(message, level));
+  });
   pi.on("session_shutdown", async (event, ctx?: ExtensionContext) => {
     clearMain(ctx);
     fallback.stop();
@@ -184,7 +190,8 @@ export default function (pi: ExtensionAPI) {
             id: LEVELS_ROW, label: "task levels", currentValue: levelsValue(config.levels),
             description: "Models for easy, medium and hard tasks, in order of preference: delegation uses the first one available. Enter to choose a level.",
             submenu: (_current: string, close: (value?: string) => void) => {
-              const opened = new LevelChooser(() => config.levels, (level, back) => new LevelEditor(level, config.levels[level] ?? [], ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), () => back(), Math.max(1, Math.min(10, (tui.terminal?.rows ?? 24) - 9)), keybindings), (value) => {
+              const opened = new LevelChooser(() => config.levels, (level, back) => new LevelEditor(level, config.levels[level] ?? [],
+                ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), () => back(), Math.max(1, Math.min(10, (tui.terminal?.rows ?? 24) - 9)), keybindings), (value) => {
                 if (chooser === opened) chooser = undefined;
                 close(value);
               }, keybindings);
@@ -200,7 +207,14 @@ export default function (pi: ExtensionAPI) {
           if (!reload()) { list.updateValue(id, value === "on" ? "off" : "on"); ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); tui.requestRender(); return; }
           const before = config;
           config = { ...config, [id]: { ...config[id as FeatureId], enabled: value === "on" } };
-          try { writeEnabled(configFile(), id as FeatureId, value === "on"); cachedStamp = undefined; } catch (error) { config = before; list.updateValue(id, before[id as FeatureId].enabled ? "on" : "off"); ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
+          try {
+            writeEnabled(configFile(), id as FeatureId, value === "on");
+            cachedStamp = undefined;
+          } catch (error) {
+            config = before;
+            list.updateValue(id, before[id as FeatureId].enabled ? "on" : "off");
+            ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error");
+          }
           tui.requestRender();
         }, () => done());
         return {

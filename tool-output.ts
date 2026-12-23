@@ -50,7 +50,8 @@ export function headTailView(head: Buffer, tail: Buffer, size: number, totalLine
   const to = Math.max(from, tail[tailAt - tailOffset - 1] === 10 ? tailFirst - 1 : tailFirst);
   const count = to - from + 1;
   const where = from === to ? `line ${from}` : `lines ${from}-${to}`;
-  const marker = `${headEnd > 0 && head[headEnd - 1] !== 10 ? "\n" : ""}[... ${count} line${count === 1 ? "" : "s"} omitted (${where}, ${formatSize(omittedBytes)}). Full output, ${totalLines} lines: ${path}. Search it with rg -n 'PATTERN' ${path}, or print a range with sed -n '${from},${Math.min(to, from + 99)}p' ${path} ...]\n`;
+  const marker = `${headEnd > 0 && head[headEnd - 1] !== 10 ? "\n" : ""}[... ${count} line${count === 1 ? "" : "s"} omitted (${
+    where}, ${formatSize(omittedBytes)}). Full output, ${totalLines} lines: ${path}. Search it with rg -n 'PATTERN' ${path}, or print a range with sed -n '${from},${Math.min(to, from + 99)}p' ${path} ...]\n`;
   return collapseCarriageReturns(headPart.toString("utf8")) + marker + collapseCarriageReturns(tailPart.toString("utf8"));
 }
 
