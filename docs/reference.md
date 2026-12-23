@@ -8,6 +8,7 @@ For people who already use pi-utils and want the details. New here? Start with t
 - [Model fallback](#model-fallback)
 - [Bash output](#bash-output)
 - [Edit diff](#edit-diff)
+- [Autocomplete](#autocomplete)
 - [Idle compact](#idle-compact)
 - [Compact](#compact)
 - [Code mode guide](#code-mode-guide)
@@ -38,13 +39,14 @@ Adding a model that is already in the level changes its thinking level and keeps
   "idleCompact": { "enabled": true, "minTokens": 200000, "minCacheTtlSeconds": 1800 },
   "bashOutput": { "enabled": true },
   "editDiff": { "enabled": true },
+  "autocomplete": { "enabled": false },
   "levels": {
     "hard": [{ "model": "provider/id", "thinking": "high", "max": 2 }, { "model": "provider/other" }]
   }
 }
 ```
 
-`compact.model` (`"provider/id"`) is optional. If the file is malformed, Pi reports it, pi-utils uses the starting values, and `/utils` does not overwrite the file until you fix it.
+`compact.model` and `autocomplete.model` (`"provider/id"`) are optional. If the file is malformed, Pi reports it, pi-utils uses the starting values, and `/utils` does not overwrite the file until you fix it.
 
 ## Task levels
 
@@ -95,6 +97,18 @@ It also keeps only the last frame of progress bars. Code mode scripts get the ou
 ## Edit diff
 
 After a successful edit, the changed lines with line numbers are added to the model's result, up to 3000 characters.
+
+## Autocomplete
+
+When you pause while typing a message, a model suggests how it goes on, in dim text after the cursor. `tab` takes the suggestion. Typing the same words keeps the rest of it; typing anything else hides it. A suggestion is never sent unless you take it.
+
+- **What is sent.** Each pause of 0.4 seconds sends the message you are typing (its last 2,000 characters) and the last 6 things you and the model said (1,200 characters of each) to the model's provider. Tool calls and their results are left out. Leave it off if you type things that must not leave your machine before you press enter.
+- **Which model.** `autocomplete.model`, else a usable model of the `easy` level, else your session's model. Choose a small, fast one: a suggestion that takes longer than 10 seconds is dropped.
+- **When it stays quiet.** For slash commands and `!` shell lines, for messages under 3 characters, after deleting, with the cursor inside the text, and while Pi's own completion list is open.
+- **Cost.** Each pause is one small request. What they cost is added to the session's total when you send a message.
+- **Errors.** The first failure is shown once. After a failure nothing is asked for a minute.
+
+It works only in interactive Pi. If another extension replaced the editor with one that lacks Pi's functions, nothing is suggested.
 
 ## Idle compact
 

@@ -1,7 +1,7 @@
 {
   "name": "pi-utils",
   "version": "1.0.0",
-  "description": "Pi extension: shared utilities with per-feature toggles in /utils. Features: compact, which replaces Pi's compaction prompt, codemode-guide, which adds usage rules to the codemode tool, model-fallback, which switches to the next model of its levels when a turn fails on a transient model error, idle-compact, which compacts a large idle session shortly before its prompt cache expires, bash-output, which shows the model the head and tail of a truncated bash output and collapses progress frames, and edit-diff, which shows the model an edit's diff.",
+  "description": "Pi extension: shared utilities with per-feature toggles in /utils. Features: compact, which replaces Pi's compaction prompt, codemode-guide, which adds usage rules to the codemode tool, model-fallback, which switches to the next model of its levels when a turn fails on a transient model error, idle-compact, which compacts a large idle session shortly before its prompt cache expires, bash-output, which shows the model the head and tail of a truncated bash output and collapses progress frames, edit-diff, which shows the model an edit's diff, and autocomplete, which suggests the rest of the message being typed.",
   "type": "module",
   "keywords": [
     "pi-package"

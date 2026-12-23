@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DynamicBorder, getAgentDir, getSettingsListTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { registerAutocomplete } from "./autocomplete.ts";
 import { registerCodemodeGuide, registerWorkerCodemodeGuide } from "./codemode-guide.ts";
 import { registerCompact } from "./compact.ts";
 import { registerIdleCompact } from "./idle-compact.ts";
@@ -82,6 +83,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   registerIdleCompact(pi, () => { reload(); return config.idleCompact; });
+  const autocomplete = registerAutocomplete(pi, () => { reload(); return { ...config.autocomplete, levels: config.levels }; });
 
   // Registered at load, and again by each session start: a shutdown that is no reload withdraws the worker guides and the
   // levels provider. A reload withdraws them after RELOAD_GRACE_MS, which leaves a next instance's registration in place and
@@ -162,7 +164,7 @@ export default function (pi: ExtensionAPI) {
       if (words.length) { ctx.ui.notify(`Use /utils, or ${LEVELS_USAGE}`, "warning"); return; }
       if (ctx.mode !== "tui") { ctx.ui.notify("/utils needs interactive Pi", "warning"); return; }
       if (!reload()) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return; }
-      const hint = `Saved to ${configFile()}. Set compact.model there ("provider/id") to summarize with another model.`;
+      const hint = `Saved to ${configFile()}. Set compact.model or autocomplete.model there ("provider/id") to use another model for it.`;
       const levelsHint = `Levels can also be set with ${LEVELS_USAGE}`;
       // An edit applies to the level as the file holds it now; a file that no longer loads is never overwritten, and a failed write shows the file's state.
       const saveLevel = (level: TaskLevel, edit: LevelEdit) => {
@@ -215,6 +217,7 @@ export default function (pi: ExtensionAPI) {
           invalidate: () => list.invalidate(),
         };
       }, { blocked: { kind: "question", message: "Configure pi-utils" } });
+      autocomplete.install(ctx);
     },
   });
 }

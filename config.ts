@@ -4,10 +4,10 @@ import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 
 export const CONFIG_FILE = "pi-utils.json";
 
-/** `model` is "provider/id"; unset means the session's own model. `levels` are the task difficulty levels the delegation tools read; none by default. */
-export type Config = { compact: { enabled: boolean; model?: string }; codemodeGuide: { enabled: boolean }; modelFallback: { enabled: boolean }; idleCompact: { enabled: boolean; minTokens: number; minCacheTtlSeconds: number }; bashOutput: { enabled: boolean }; editDiff: { enabled: boolean }; levels: LevelsConfig };
-export type FeatureId = "compact" | "codemodeGuide" | "modelFallback" | "idleCompact" | "bashOutput" | "editDiff";
-export const defaults = (): Config => ({ compact: { enabled: false }, codemodeGuide: { enabled: false }, modelFallback: { enabled: true }, idleCompact: { enabled: true, minTokens: 200_000, minCacheTtlSeconds: 1800 }, bashOutput: { enabled: true }, editDiff: { enabled: true }, levels: {} });
+/** `model` is "provider/id"; unset means the session's own model, for autocomplete the easy level's model first. `levels` are the task difficulty levels the delegation tools read; none by default. */
+export type Config = { compact: { enabled: boolean; model?: string }; codemodeGuide: { enabled: boolean }; modelFallback: { enabled: boolean }; idleCompact: { enabled: boolean; minTokens: number; minCacheTtlSeconds: number }; bashOutput: { enabled: boolean }; editDiff: { enabled: boolean }; autocomplete: { enabled: boolean; model?: string }; levels: LevelsConfig };
+export type FeatureId = "compact" | "codemodeGuide" | "modelFallback" | "idleCompact" | "bashOutput" | "editDiff" | "autocomplete";
+export const defaults = (): Config => ({ compact: { enabled: false }, codemodeGuide: { enabled: false }, modelFallback: { enabled: true }, idleCompact: { enabled: true, minTokens: 200_000, minCacheTtlSeconds: 1800 }, bashOutput: { enabled: true }, editDiff: { enabled: true }, autocomplete: { enabled: false }, levels: {} });
 
 /** Sub-features listed in /utils; each id is a key of Config with an `enabled` flag. */
 export const FEATURES = [
@@ -17,6 +17,7 @@ export const FEATURES = [
   { id: "idleCompact", label: "idle-compact", description: "Compact a session that sits idle with a large context shortly before its prompt cache expires, so the next message sends a summary. Needs idleCompact.minTokens context tokens (200000) and a cache lifetime of idleCompact.minCacheTtlSeconds (1800). On by default." },
   { id: "bashOutput", label: "bash-output", description: "When bash output is truncated, show the model its first third and last two thirds, cut on line boundaries, with the full-output file and how to search it. Collapse progress-bar frames (text before a carriage return). On by default." },
   { id: "editDiff", label: "edit-diff", description: "Show the model a successful edit's changed lines with line numbers, up to 3000 characters. On by default." },
+  { id: "autocomplete", label: "autocomplete", description: "While you type a message, suggest how it goes on in dim text; tab takes it. Each pause in typing sends what you typed and the last messages to autocomplete.model (provider/id), else a model of the easy level, else the session model." },
 ] as const satisfies ReadonlyArray<{ id: FeatureId; label: string; description: string }>;
 
 const isModel = (spec: string) => !/\s/.test(spec) && parseModel(spec) !== undefined;
@@ -25,14 +26,15 @@ const isModel = (spec: string) => !/\s/.test(spec) && parseModel(spec) !== undef
 export function readConfig(file: string): Config {
   const parsed = readJsonObject(file);
   if (!parsed) return defaults();
-  const { compact, codemodeGuide, modelFallback, idleCompact, bashOutput, editDiff, levels } = parsed as { compact?: unknown; codemodeGuide?: unknown; modelFallback?: unknown; idleCompact?: unknown; bashOutput?: unknown; editDiff?: unknown; levels?: unknown };
+  const { compact, codemodeGuide, modelFallback, idleCompact, bashOutput, editDiff, autocomplete, levels } = parsed as { autocomplete?: unknown; compact?: unknown; codemodeGuide?: unknown; modelFallback?: unknown; idleCompact?: unknown; bashOutput?: unknown; editDiff?: unknown; levels?: unknown };
   const result = defaults();
   result.levels = parseLevels(levels, file);
-  if (compact !== undefined) {
-    const { enabled, model } = featureObject(compact, "compact", file) as { enabled?: unknown; model?: unknown };
-    if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`compact.enabled in ${file} must be true or false`);
-    if (model !== undefined && (typeof model !== "string" || !isModel(model))) throw new Error(`compact.model in ${file} must be "provider/id"`);
-    result.compact = { enabled: enabled ?? false, ...(model !== undefined ? { model } : {}) };
+  for (const [key, value] of [["compact", compact], ["autocomplete", autocomplete]] as const) {
+    if (value === undefined) continue;
+    const { enabled, model } = featureObject(value, key, file) as { enabled?: unknown; model?: unknown };
+    if (enabled !== undefined && typeof enabled !== "boolean") throw new Error(`${key}.enabled in ${file} must be true or false`);
+    if (model !== undefined && (typeof model !== "string" || !isModel(model))) throw new Error(`${key}.model in ${file} must be "provider/id"`);
+    result[key] = { enabled: enabled ?? false, ...(model !== undefined ? { model } : {}) };
   }
   for (const [key, value] of [["codemodeGuide", codemodeGuide], ["modelFallback", modelFallback], ["bashOutput", bashOutput], ["editDiff", editDiff]] as const) {
     if (value === undefined) continue;
