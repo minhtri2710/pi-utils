@@ -32,8 +32,11 @@ const endingOf = (draft: string) => draft.slice(-MAX_DRAFT).trimEnd().match(/\S+
 export function continuation(draft: string, reply: string): string | undefined {
   const typed = draft.normalize("NFC"), ending = endingOf(typed);
   const line = replaceControlCharacters(reply.normalize("NFC").trim().split("\n")[0]!);
-  if (line.slice(0, ending.length).toLowerCase() !== ending.toLowerCase()) return undefined;
-  const rest = line.slice(ending.length).trimEnd(), text = /\s$/.test(typed) ? rest.trimStart() : rest;
+  if (line === "NONE" || line.slice(0, ending.length).toLowerCase() !== ending.toLowerCase()) return undefined;
+  const rest = line.slice(ending.length).trimEnd(), spaced = /\s$/.test(typed);
+  // After a space the last word is whole: a reply that made it longer ("the " to "theme") does not go on from the draft.
+  if (spaced && /^\S/.test(rest)) return undefined;
+  const text = spaced ? rest.trimStart() : rest;
   return text && text.length <= MAX_SUGGESTION ? text : undefined;
 }
 
