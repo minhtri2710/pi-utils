@@ -36,19 +36,19 @@ function retention(t: test.TestContext, value: "long" | undefined) {
 
 function setup(promptCache: { short?: number; long?: number } | undefined) {
   const handlers: Record<string, Function> = {}, notes: string[] = [];
-  let compactions = 0, idle = true, failWith: Error | undefined;
-  registerIdleCompact({ on: (name: string, fn: Function) => { handlers[name] = fn; } } as never, () => config, { ageMs: () => 0 }, { active: false });
+  let compactions = 0, idle = true, usedAt = Date.now(), failWith: Error | undefined;
+  registerIdleCompact({ on: (name: string, fn: Function) => { handlers[name] = fn; } } as never, () => config, { ageMs: () => Date.now() - usedAt }, { active: false });
   const ctx = {
     model: { provider: "p", id: "m", promptCache },
     isIdle: () => idle, hasPendingMessages: () => false, getContextUsage: () => ({ tokens: 300_000 }),
     ui: { notify: (message: string, level: string) => notes.push(`${level}: ${message}`) },
     compact: (options: { onComplete(): void; onError(error: Error): void }) => { compactions++; if (failWith) options.onError(failWith); else options.onComplete(); },
   };
-  return { handlers, notes, ctx, compactions: () => compactions, setIdle: (value: boolean) => { idle = value; }, fail: (error: Error) => { failWith = error; } };
+  return { handlers, notes, ctx, compactions: () => compactions, setIdle: (value: boolean) => { idle = value; }, refreshed: () => { usedAt = Date.now(); }, fail: (error: Error) => { failWith = error; } };
 }
 
 test("the timer compacts 90% of the TTL after the run settled, a warm refresh moves it, and a short TTL gets no timer", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   retention(t, undefined);
   const short = setup({ short: 300, long: 3600 });
   short.handlers.agent_settled!({}, short.ctx);
@@ -58,7 +58,7 @@ test("the timer compacts 90% of the TTL after the run settled, a warm refresh mo
   const long = setup({ short: 300, long: 3600 });
   long.handlers.agent_settled!({}, long.ctx);
   t.mock.timers.tick(3_000_000);
-  long.handlers.after_provider_response!({ status: 200 }, long.ctx);
+  long.refreshed();
   t.mock.timers.tick(3_239_999);
   assert.equal(long.compactions(), 0, "the refresh re-armed the timer");
   t.mock.timers.tick(1);
@@ -66,14 +66,14 @@ test("the timer compacts 90% of the TTL after the run settled, a warm refresh mo
   assert.deepEqual(long.notes, ["info: Compacted while idle, before the prompt cache expired"]);
 });
 
-test("a refresh that is only decided, or that fails, does not move the timer", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("a refresh that is only decided, or whose response does not complete, does not move the timer", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   retention(t, "long");
   const s = setup({ long: 3600 });
   s.handlers.agent_settled!({}, s.ctx);
   t.mock.timers.tick(3_000_000);
   s.handlers.cache_warming_decision?.({ action: "warm" }, s.ctx);
-  s.handlers.after_provider_response!({ status: 529 }, s.ctx);
+  s.handlers.after_provider_response?.({ status: 200 }, s.ctx);
   t.mock.timers.tick(239_999);
   assert.equal(s.compactions(), 0);
   t.mock.timers.tick(1);
@@ -81,7 +81,7 @@ test("a refresh that is only decided, or that fails, does not move the timer", (
 });
 
 test("a new run, a model change or a shutdown cancels the timer; a busy Pi compacts nothing and a failure is not retried", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   retention(t, "long");
   for (const event of ["agent_start", "model_select", "session_start", "session_tree", "session_shutdown"]) {
     const s = setup({ long: 3600 });

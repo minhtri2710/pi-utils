@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { contentText, retryAssistantCall, uuidv7, type AssistantMessage, type Message, type RetryPolicy, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { convertToLlm, getLatestCompactionEntry, serializeConversation, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -142,6 +141,21 @@ export function summaryPrompt(customInstructions?: string, scope = "") {
   return [PROMPT_HEAD, extra ? `\nAdditional Instructions:\n${extra}\n` : "", scope, PROMPT_TAIL].join("");
 }
 
+/**
+ * The messages of `sent`, as the request holds them, that Pi keeps from `firstKeptEntryId` on. Undefined when the cut cannot be
+ * placed: another extension may rewrite messages before they are sent, but one that adds, drops or reorders them moves the cut.
+ */
+function keptMessages(ctx: ExtensionContext, sent: Message[], firstKeptEntryId: string): Message[] | undefined {
+  const spoken = (messages: Message[]) => messages.filter((message) => message.role !== "system");
+  const { entries } = ctx.sessionManager.buildSessionProjection();
+  const at = entries.findIndex((entry) => entry.sourceEntry.id === firstKeptEntryId);
+  if (at < 0) return undefined;
+  const own = spoken(convertToLlm(entries.flatMap((entry) => entry.messages))), said = spoken(sent);
+  const kept = spoken(convertToLlm(entries.slice(at).flatMap((entry) => entry.messages))).length;
+  if (kept === 0 || own.length !== said.length || own.some((message, index) => message.role !== said[index]!.role)) return undefined;
+  return said.slice(-kept);
+}
+
 /** Tells a summary request that follows the whole conversation where the messages Pi keeps after the summary start. */
 export function keptScope(kept: Message[], isSplitTurn: boolean) {
   const [first] = kept;
@@ -250,6 +264,10 @@ export type IdleRun = { active: boolean; skipped?: string };
 export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionContext) => Config, cache: PromptCache, idle: IdleRun) {
   /** The summary our handler last returned, so the end of the compaction can tell whether it survived; its usage is recorded here when it did not. */
   let ours: { summary: string; usage: unknown; recordUsage(): void } | undefined;
+  /** Pi saves the usage object it is given, so only the entry that counts our response holds this very object; equal numbers prove nothing. */
+  const settleUsage = (ctx: ExtensionContext) => {
+    if (ours && !ctx.sessionManager.getEntries().some((entry) => entry.type === "compaction" && entry.usage === ours!.usage)) ours.recordUsage();
+  };
   pi.on("session_before_compact", async (event, ctx) => {
     // A compaction that ended with neither session_compact nor session_compact_failed (Pi found no saved entry) must not leave its summary to the next one.
     ours = undefined;
@@ -296,12 +314,12 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
 
       let response: AssistantMessage | undefined;
       // An overflowing conversation cannot be continued.
-      const cached = event.reason === "overflow" ? undefined : cache.conversation(ctx, model);
+      let cached = event.reason === "overflow" ? undefined : cache.conversation(ctx, model);
+      const kept = cached && typeof cached !== "string" ? keptMessages(ctx, cached.messages, preparation.firstKeptEntryId) : undefined;
+      if (cached && typeof cached !== "string" && !kept) cached = "another extension changed which messages are sent";
       /** Why the prompt cache of a known request was not used. */
       let uncached = typeof cached === "string" ? cached : undefined;
-      if (cached && typeof cached !== "string") {
-        const { entries } = ctx.sessionManager.buildSessionProjection();
-        const kept = convertToLlm(entries.slice(entries.findIndex((entry) => entry.sourceEntry.id === preparation.firstKeptEntryId)).flatMap((entry) => entry.messages)).filter((message) => message.role !== "system");
+      if (cached && typeof cached !== "string" && kept) {
         // As Pi's cache warming repeats a request: same session, default retention, and the provider's thread state left alone.
         response = await ask([...cached.messages, userMessage(summaryPrompt(customInstructions, keptScope(kept, preparation.isSplitTurn)))], cached.thinkingLevel, {
           sessionId: ctx.sessionManager.getSessionId(),
@@ -379,10 +397,9 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
   // The runner lets a later session_before_compact handler replace our result, so say so instead of failing silently.
   pi.on("session_compact", (event, ctx) => {
     const notice = overrideNotice(ours?.summary, event.compactionEntry, event.fromExtension);
-    // The saved entry counts our usage when it carries it, also under a summary another handler edited.
-    if (ours && !isDeepStrictEqual(event.compactionEntry.usage, ours.usage)) ours.recordUsage();
+    settleUsage(ctx);
     ours = undefined;
     if (notice) ctx.ui.notify(`pi-utils compact: ${notice}; turn one of the two off`, "warning");
   });
-  pi.on("session_compact_failed", () => { ours?.recordUsage(); ours = undefined; });
+  pi.on("session_compact_failed", (_event, ctx) => { settleUsage(ctx); ours = undefined; });
 }

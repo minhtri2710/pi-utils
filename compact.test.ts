@@ -173,7 +173,7 @@ test("compaction handlers save successes, cancel failures, and fall back on over
   const notes: string[] = [];
   const model = { id: "fixture", provider: "fixture", reasoning: false };
   let response = fauxAssistantMessage("<summary>safe summary</summary>");
-  const ctx = { ui: { notify: (message: string) => notes.push(message) }, model, modelRegistry: { find: () => undefined, streamSimple: () => ({ result: async () => response }) } };
+  const ctx = { ui: { notify: (message: string) => notes.push(message) }, model, sessionManager: { getEntries: () => [] }, modelRegistry: { find: () => undefined, streamSimple: () => ({ result: async () => response }) } };
   await event("session_start", {}, ctx);
   const compactionEvent = (reason: "manual" | "threshold" | "overflow") => ({ reason, signal: new AbortController().signal, preparation: { messagesToSummarize: [], turnPrefixMessages: [], firstKeptEntryId: "entry-1", tokensBefore: 100, fileOps: ops(["read.ts"], ["edit.ts"], ["new.ts"]) }, branchEntries: [{ type: "compaction", details: { readFiles: ["previous.ts"], modifiedFiles: ["edit.ts"] } }] });
   const saved = await event("session_before_compact", compactionEvent("manual"), ctx);

@@ -159,7 +159,7 @@ It works only in interactive Pi. If another extension replaced the editor with o
 
 ## Idle compact
 
-*Compacting* replaces older messages with a summary. After a turn ends, a timer is set to 90% of the model's cache lifetime, counted from the last request. If Pi refreshes the cache while idle, the timer starts again when the provider answers; a refresh that is skipped or fails does not move it. When it fires, Pi compacts if it is still idle, nothing is queued and the conversation holds at least `minTokens` tokens.
+*Compacting* replaces older messages with a summary. After a turn ends, a timer is set to 90% of the model's cache lifetime, counted from the last request. If Pi refreshed the cache in the meantime, the timer counts from that refresh instead; a refresh that was skipped, failed or has not finished does not count. When it fires, Pi compacts if it is still idle, nothing is queued and the conversation holds at least `minTokens` tokens.
 
 There is no timer when the model has no known cache lifetime, or one below `minCacheTtlSeconds`. Claude models from Anthropic, GitHub Copilot and Radius last 5 minutes by default and 1 hour with `PI_CACHE_RETENTION=long`, so with the starting settings they need the latter.
 
@@ -171,7 +171,7 @@ With a 200,000-token model, Pi's own automatic compaction usually happens first.
 
 Replaces the instruction Pi uses to summarize, for `/compact` and automatic compaction. Text after `/compact` is added to the instruction. It uses your current model, or `compact.model`.
 
-While the prompt cache of your last request is still valid, the summary request continues that request and reads the conversation from the cache. Otherwise the conversation is sent as a new, uncached request with long tool results cut. That is also done when the summary runs on another model, when the conversation is too long for the model, or when the model calls a tool instead of summarizing. A message gives the reason when a known cache was not used. There is none when no cache was known, for example right after you resume a session or on a model without a known cache lifetime, or when the conversation was too long.
+While the prompt cache of your last request is still valid, the summary request continues that request and reads the conversation from the cache. Otherwise the conversation is sent as a new, uncached request with long tool results cut. That is also done when the summary runs on another model, when the conversation is too long for the model, when another extension added or removed messages in your last request, or when the model calls a tool instead of summarizing. A message gives the reason when a known cache was not used. There is none when no cache was known, for example right after you resume a session or on a model without a known cache lifetime, or when the conversation was too long.
 
 The summary covers only the older messages. Pi keeps the newest ones word for word after it, and the request tells the model where they start.
 

@@ -52,7 +52,8 @@ export function continuePayload(cached: Payload, next: Payload): Payload | undef
 
 /**
  * Remembers the session's last answered request, on models with a known cache lifetime, so a compaction can continue it.
- * Pi's cache warming repeats that request through the same payload and response hooks, which renews its age here too.
+ * Pi's cache warming repeats that request through the same hooks, but a response status does not show that its stream completed;
+ * the `cache_warm` entry Pi writes afterwards does, so a refresh counts from that.
  */
 export function trackPromptCache(pi: ExtensionAPI) {
   let sending: SentRequest | undefined, last: SentRequest | undefined;
@@ -63,19 +64,25 @@ export function trackPromptCache(pi: ExtensionAPI) {
   });
   pi.on("before_provider_request", (event) => { if (sending) sending.payload = event.payload as Payload; });
   pi.on("after_provider_response", (event) => {
-    if (!sending?.payload || event.status >= 400) return;
+    if (!sending?.payload || sending.usedAt !== undefined || event.status >= 400) return;
     sending.usedAt = Date.now();
     last = sending;
   });
+  /** Milliseconds since the cache entry was last written or read; undefined when none is known. */
+  const ageMs = (ctx: ExtensionContext) => {
+    if (last?.usedAt === undefined) return undefined;
+    const refresh = ctx.sessionManager.getEntries().findLast((entry) => entry.type === "usage" && entry.kind === "cache_warm");
+    return Date.now() - Math.max(last.usedAt, refresh ? Date.parse(refresh.timestamp) : 0);
+  };
   return {
-    /** Milliseconds since the cache entry was last written or read; 0 when none is known. */
-    ageMs: () => last?.usedAt === undefined ? 0 : Date.now() - last.usedAt,
+    ageMs,
     /** The cached conversation for a request on `model`, why it cannot be used, or undefined when no cached request is known. */
     conversation(ctx: ExtensionContext, model: Model<any>): CachedConversation | string | undefined {
-      if (!last?.payload || last.usedAt === undefined) return undefined;
+      const age = ageMs(ctx);
+      if (!last?.payload || age === undefined) return undefined;
       if (last.model !== specOf(model)) return `${specOf(model)} has no cache of this conversation`;
       const ttl = getPromptCacheTtlMs(model, undefined);
-      if (ttl === undefined || Date.now() - last.usedAt >= ttl) return "the prompt cache has expired";
+      if (ttl === undefined || age >= ttl) return "the prompt cache has expired";
       const branch = ctx.sessionManager.getBranch(), { leafId } = last;
       const at = branch.findIndex((entry) => entry.id === leafId);
       const added = branch.slice(at + 1), ids = new Set(added.map((entry) => entry.id));

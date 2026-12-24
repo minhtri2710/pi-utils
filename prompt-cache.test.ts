@@ -5,32 +5,33 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ContextWithSystemEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import utils from "./index.ts";
-import { continuePayload } from "./prompt-cache.ts";
+import { continuePayload, trackPromptCache } from "./prompt-cache.ts";
 
 type Body = { model: string; max_tokens: number; messages: { role: string; content: unknown }[]; [key: string]: unknown };
-type Reply = { text: string } | { tool: string; input: unknown };
+type Reply = ({ text: string } | { tool: string; input: unknown }) & { inputTokens?: number; truncated?: boolean };
 
 /** An SSE reply of Anthropic's Messages API. */
 function sse(reply: Reply) {
   const block = "text" in reply ? { type: "text", text: "" } : { type: "tool_use", id: "toolu_1", name: reply.tool, input: {} };
   const delta = "text" in reply ? { type: "text_delta", text: reply.text } : { type: "input_json_delta", partial_json: JSON.stringify(reply.input) };
-  return [
-    { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "claude", content: [], stop_reason: null, usage: { input_tokens: 5000, output_tokens: 1 } } },
+  const events = [
+    { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "claude", content: [], stop_reason: null, usage: { input_tokens: reply.inputTokens ?? 5000, output_tokens: 1 } } },
     { type: "content_block_start", index: 0, content_block: block },
     { type: "content_block_delta", index: 0, delta },
     { type: "content_block_stop", index: 0 },
     { type: "message_delta", delta: { stop_reason: "text" in reply ? "end_turn" : "tool_use" }, usage: { output_tokens: 5 } },
     { type: "message_stop" },
-  ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+  ];
+  return (reply.truncated ? events.slice(0, 2) : events).map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 }
 
 /**
  * A real Pi session with pi-utils on Pi's Anthropic provider, whose requests go to a local server that records each body as sent. The
  * tools are offered through codemode only, so requests leave out declarations the session's messages hold. The model has the capabilities of current Claude models and a cache lifetime of 11 seconds, so the idle timer fires after 1 second.
  */
-async function start(t: test.TestContext, config: unknown, replies: Reply[], extra: (pi: ExtensionAPI) => void = () => {}, keepRecentTokens = 1) {
+async function start(t: test.TestContext, config: unknown, replies: Reply[], extra: (pi: ExtensionAPI) => void = () => {}, { keepRecentTokens = 1, cacheWarming = "off" as "off" | "idle", before = (_pi: ExtensionAPI) => {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pi-utils-cache-session-")), agentDir = join(dir, "agent-files");
   const env = { PI_CODING_AGENT_DIR: dir, PI_CACHE_RETENTION: undefined };
   for (const [name, value] of Object.entries(env)) {
@@ -54,8 +55,8 @@ async function start(t: test.TestContext, config: unknown, replies: Reply[], ext
     id, name: id, reasoning: true, input: ["text" as const], contextWindow: 1_000_000, maxTokens: 64_000, cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }, promptCache: { short: 11 },
     compat: { forceAdaptiveThinking: true, supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true, supportsStrictTools: true },
   });
-  const settingsManager = SettingsManager.inMemory({ compaction: { keepRecentTokens }, cacheWarming: "off", defaultTools: ["+codemode"] });
-  const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir, settingsManager, noSkills: true, extensionFactories: [createCodemodeExtension({ mode: "only" }), utils, extra] });
+  const settingsManager = SettingsManager.inMemory({ compaction: { keepRecentTokens }, cacheWarming, defaultTools: ["+codemode"] });
+  const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir, settingsManager, noSkills: true, extensionFactories: [createCodemodeExtension({ mode: "only" }), before, utils, extra] });
   await resourceLoader.reload();
   const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
   modelRuntime.registerProvider("fake", { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, apiKey: "k", api: "anthropic-messages", models: [model("main"), model("other")] });
@@ -169,7 +170,7 @@ test("the continued request says where the messages Pi keeps start, and that a s
   });
   await t.test("the cut is between turns", async (t) => {
     const long = "question TWO " + "x".repeat(400);
-    const s = await start(t, { compact: { enabled: true }, ...FAR }, [{ text: "answer ONE" }, { text: "answer TWO" }, SUMMARY], undefined, 50);
+    const s = await start(t, { compact: { enabled: true }, ...FAR }, [{ text: "answer ONE" }, { text: "answer TWO" }, SUMMARY], undefined, { keepRecentTokens: 50 });
     await s.session.prompt("question ONE");
     await s.session.prompt(long);
     await s.session.compact();
@@ -181,12 +182,57 @@ test("the continued request says where the messages Pi keeps start, and that a s
   });
 });
 
+test("the kept part is named as the request holds it when an extension rewrote messages, and the cache is not used when it dropped one", async (t) => {
+  const run = async (t: test.TestContext, change: (messages: ContextWithSystemEvent["messages"]) => ContextWithSystemEvent["messages"]) => {
+    const s = await start(t, { compact: { enabled: true }, ...FAR }, [{ text: "answer ONE" }, { text: "answer TWO" }, SUMMARY], undefined, {
+      keepRecentTokens: 50, before: (pi) => pi.on("context_with_system", (event) => ({ messages: change(event.messages) })),
+    });
+    await s.session.prompt("question ONE");
+    await s.session.prompt("question TWO " + "x".repeat(400));
+    await s.session.compact();
+    return s;
+  };
+  await t.test("rewritten", async (t) => {
+    const s = await run(t, (messages) => messages.map((message) => message.role === "user" && bytes(message.content).includes("TWO") ? { ...message, content: [{ type: "text" as const, text: "SURROGATE" }] } : message));
+    assertSharesPrefix(s.bodies.at(-2)!, s.bodies.at(-1)!);
+    assert.match(cut(s).request, /the last 2 messages before this request/);
+    assert.match(cut(s).request, /the user message that starts with the text "SURROGATE"/);
+    assert.doesNotMatch(cut(s).request, /question TWO/);
+  });
+  await t.test("dropped", async (t) => {
+    const s = await run(t, (messages) => messages.filter((message) => message.role !== "assistant"));
+    assert.equal(s.bodies.at(-1)!.tools, undefined);
+    assert.deepEqual(s.notes, ["info: pi-utils compact: another extension changed which messages are sent, so the summary was made at the full input price"]);
+  });
+});
+
+test("only a cache refresh whose response completed renews the cache's age", async (t) => {
+  for (const truncated of [false, true]) await t.test(truncated ? "truncated" : "completed", async (t) => {
+    let cache!: ReturnType<typeof trackPromptCache>, ctx!: ExtensionContext, decisions = 0;
+    const s = await start(t, FAR, [{ text: "answer" }, { text: "r", truncated }], (pi) => {
+      cache = trackPromptCache(pi);
+      pi.on("cache_warming_decision", (_event, context) => { ctx = context; return { action: decisions++ ? "stop" : "warm" }; });
+    }, { cacheWarming: "idle" });
+    await s.session.prompt("question");
+    // Pi decides again only after the first refresh ended, one delay of a second later.
+    while (decisions < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(s.bodies.length, 2);
+    assert.equal(s.bodies[1]!.max_tokens, 1);
+    const age = cache.ageMs(ctx)!;
+    assert.ok(truncated ? age >= 1900 : age < 1900, `${age} ms`);
+  });
+});
+
 test("a paid summary another handler replaces, or cancels, is counted once; a saved one is counted by its compaction", async (t) => {
   const replaced = (pi: ExtensionAPI) => pi.on("session_before_compact", (event) => ({
     compaction: { summary: "theirs", firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: 1 },
   }));
+  // A second paid summary with the same token counts as ours.
+  const paidToo = (pi: ExtensionAPI) => pi.on("session_before_compact", (event) => ({
+    compaction: { summary: "theirs", firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: 1, usage: structuredClone(event.branchEntries.flatMap((entry) => entry.type === "message" && entry.message.role === "assistant" ? [entry.message.usage] : []).at(-1)!) },
+  }));
   const cancelled = (pi: ExtensionAPI) => pi.on("session_before_compact", () => ({ cancel: true }));
-  for (const [name, extra, records] of [["replaced", replaced, 1], ["cancelled", cancelled, 1], ["saved", undefined, 0]] as const) {
+  for (const [name, extra, records] of [["replaced", replaced, 1], ["replaced by one with equal usage", paidToo, 1], ["cancelled", cancelled, 1], ["saved", undefined, 0]] as const) {
     await t.test(name, async (t) => {
       const s = await start(t, { compact: { enabled: true }, ...FAR }, [{ text: "answer" }, { text: "answer" }, SUMMARY], extra);
       await s.session.prompt("question");
@@ -196,6 +242,18 @@ test("a paid summary another handler replaces, or cancels, is counted once; a sa
       assert.equal(s.session.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "compaction").length, records);
     });
   }
+});
+
+test("a second compaction with the first one's summary text is counted by its own entry only", async (t) => {
+  const s = await start(t, { compact: { enabled: true }, ...FAR }, [{ text: "answer" }, { text: "answer" }, SUMMARY, { text: "answer" }, { ...SUMMARY, inputTokens: 7000 }]);
+  await s.session.prompt("question");
+  await s.session.prompt("question");
+  await s.session.compact();
+  await s.session.prompt("question");
+  await s.session.compact();
+  const entries = s.session.sessionManager.getEntries();
+  assert.deepEqual(entries.flatMap((entry) => entry.type === "compaction" ? [entry.usage!.input] : []), [5000, 7000]);
+  assert.equal(entries.filter((entry) => entry.type === "usage").length, 0);
 });
 
 test("a summary on another model is sent as a new prompt without cache writes, and says so", async (t) => {

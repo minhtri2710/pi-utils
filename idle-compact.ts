@@ -20,8 +20,8 @@ export function shouldIdleCompact(state: { config: IdleCompactConfig; idle: bool
 /**
  * While a large session sits idle, compacts it shortly before its prompt cache entry expires: the summary request reads the
  * conversation from that cache (compact.ts), and the next message sends the summary instead of reprocessing the whole context.
- * One timer, armed at `agent_settled`, counted from the last request, and again by each cache refresh the provider answers while
- * idle (Pi sends no other session request then; a refresh that is skipped or fails leaves the timer as it is), and cancelled by `agent_start`, `model_select`,
+ * One timer, armed at `agent_settled`, counted from the last request; when it fires after a cache refresh completed, it is armed again
+ * from that refresh (a refresh that was skipped, failed or is still running leaves it as it is). It is cancelled by `agent_start`, `model_select`,
  * `session_start`, `session_tree` and `session_shutdown`. The TTL is the model's `promptCache` for the retention in PI_CACHE_RETENTION (Pi's own rule). The config
  * is read again when the timer fires; a failed compaction is reported and not retried.
  */
@@ -31,6 +31,7 @@ export function registerIdleCompact(pi: ExtensionAPI, getConfig: () => IdleCompa
   const fire = (ctx: ExtensionContext) => {
     timer = undefined;
     try {
+      if (arm(ctx)) return;
       if (!shouldIdleCompact({ config: getConfig(), idle: ctx.isIdle(), pendingMessages: ctx.hasPendingMessages(), tokens: ctx.getContextUsage()?.tokens })) return;
       run.active = true;
       run.skipped = undefined;
@@ -44,17 +45,18 @@ export function registerIdleCompact(pi: ExtensionAPI, getConfig: () => IdleCompa
       });
     } catch { run.active = false; /* The context went stale (session replaced or reloaded): nothing to compact. */ }
   };
-  const arm = (ctx: ExtensionContext, cacheAgeMs: number) => {
+  /** Sets the timer for the cache's current age; false when there is none to set or its time has come. */
+  const arm = (ctx: ExtensionContext) => {
     cancel();
-    const config = getConfig();
-    if (!config.enabled || !ctx.model) return;
+    const config = getConfig(), age = cache.ageMs(ctx);
+    if (!config.enabled || !ctx.model || age === undefined) return false;
     const delay = idleCompactDelayMs(getPromptCacheTtlMs(ctx.model, undefined), config.minCacheTtlSeconds);
-    if (delay === undefined || delay <= cacheAgeMs) return;
-    timer = setTimeout(() => fire(ctx), delay - cacheAgeMs);
+    if (delay === undefined || delay <= age) return false;
+    timer = setTimeout(() => fire(ctx), delay - age);
     timer.unref?.();
+    return true;
   };
-  pi.on("agent_settled", async (_event, ctx) => arm(ctx, cache.ageMs()));
-  pi.on("after_provider_response", (event, ctx) => { if (event.status < 400 && ctx.isIdle()) arm(ctx, 0); });
+  pi.on("agent_settled", async (_event, ctx) => { arm(ctx); });
   pi.on("agent_start", async () => cancel());
   pi.on("model_select", async () => cancel());
   pi.on("session_start", async () => cancel());
