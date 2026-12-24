@@ -58,12 +58,26 @@ test("the timer compacts 90% of the TTL after the run settled, a warm refresh mo
   const long = setup({ short: 300, long: 3600 });
   long.handlers.agent_settled!({}, long.ctx);
   t.mock.timers.tick(3_000_000);
-  long.handlers.cache_warming_decision!({ action: "warm" }, long.ctx);
+  long.handlers.after_provider_response!({ status: 200 }, long.ctx);
   t.mock.timers.tick(3_239_999);
   assert.equal(long.compactions(), 0, "the refresh re-armed the timer");
   t.mock.timers.tick(1);
   assert.equal(long.compactions(), 1);
   assert.deepEqual(long.notes, ["info: Compacted while idle, before the prompt cache expired"]);
+});
+
+test("a refresh that is only decided, or that fails, does not move the timer", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  retention(t, "long");
+  const s = setup({ long: 3600 });
+  s.handlers.agent_settled!({}, s.ctx);
+  t.mock.timers.tick(3_000_000);
+  s.handlers.cache_warming_decision?.({ action: "warm" }, s.ctx);
+  s.handlers.after_provider_response!({ status: 529 }, s.ctx);
+  t.mock.timers.tick(239_999);
+  assert.equal(s.compactions(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(s.compactions(), 1);
 });
 
 test("a new run, a model change or a shutdown cancels the timer; a busy Pi compacts nothing and a failure is not retried", (t) => {

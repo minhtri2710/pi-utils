@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { contentText, retryAssistantCall, uuidv7, type AssistantMessage, type Message, type RetryPolicy, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { convertToLlm, getLatestCompactionEntry, serializeConversation, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -135,10 +136,25 @@ const PROMPT_TAIL = `
 REMINDER: Do NOT call any tools. Respond with plain text only — an <analysis> block followed by a <summary> block. Tool calls will be rejected and you will fail the task.
 `;
 
-/** The summary request; /compact text goes in as "Additional Instructions". */
-export function summaryPrompt(customInstructions?: string) {
+/** The summary request; /compact text goes in as "Additional Instructions", and `scope` limits it to a part of the conversation. */
+export function summaryPrompt(customInstructions?: string, scope = "") {
   const extra = customInstructions?.trim();
-  return [PROMPT_HEAD, extra ? `\nAdditional Instructions:\n${extra}\n` : "", PROMPT_TAIL].join("");
+  return [PROMPT_HEAD, extra ? `\nAdditional Instructions:\n${extra}\n` : "", scope, PROMPT_TAIL].join("");
+}
+
+/** Tells a summary request that follows the whole conversation where the messages Pi keeps after the summary start. */
+export function keptScope(kept: Message[], isSplitTurn: boolean) {
+  const [first] = kept;
+  const text = first ? contentText(first.content).trim().slice(0, 300) : "";
+  const calls = first?.role === "assistant" ? first.content.flatMap((block) => block.type === "toolCall" ? [`${block.name} ${JSON.stringify(block.arguments).slice(0, 300)}`] : []) : [];
+  const start = [text && `starts with the text ${JSON.stringify(text)}`, calls.length && `calls ${calls.join(", ")}`].filter(Boolean).join(" and ") || "has no text";
+  return `
+Scope of the summary: the last ${kept.length} messages before this request (user, assistant and tool result messages) stay in the\
+ conversation word for word, right after your summary. The first of them is the ${first?.role} message that ${start}.
+Summarize only what comes before that message. Use the kept messages only as context, to judge what matters: do not summarize,\
+ list or quote them in any section, "All user messages" included. "Current Work", "Pending Tasks" and "Optional Next Step"\
+ describe the state just before the first kept message.
+${isSplitTurn ? "The kept messages start in the middle of a turn: the user message that began the turn and the work before the first kept message are not kept, so your summary must cover them.\n" : ""}`;
 }
 
 /** The conversation, the turn prefix (if split), the previous summary if any, then the summary request. */
@@ -232,8 +248,8 @@ export type IdleRun = { active: boolean; skipped?: string };
  * so there a failure falls through to Pi's own compaction, with a warning.
  */
 export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionContext) => Config, cache: PromptCache, idle: IdleRun) {
-  /** The summary our handler last returned, so session_compact can tell whether it survived. */
-  let ours: string | undefined;
+  /** The summary our handler last returned, so the end of the compaction can tell whether it survived; its usage is recorded here when it did not. */
+  let ours: { summary: string; usage: unknown; recordUsage(): void } | undefined;
   pi.on("session_before_compact", async (event, ctx) => {
     // A compaction that ended with neither session_compact nor session_compact_failed (Pi found no saved entry) must not leave its summary to the next one.
     ours = undefined;
@@ -284,8 +300,10 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
       /** Why the prompt cache of a known request was not used. */
       let uncached = typeof cached === "string" ? cached : undefined;
       if (cached && typeof cached !== "string") {
+        const { entries } = ctx.sessionManager.buildSessionProjection();
+        const kept = convertToLlm(entries.slice(entries.findIndex((entry) => entry.sourceEntry.id === preparation.firstKeptEntryId)).flatMap((entry) => entry.messages)).filter((message) => message.role !== "system");
         // As Pi's cache warming repeats a request: same session, default retention, and the provider's thread state left alone.
-        response = await ask([...cached.messages, userMessage(summaryPrompt(customInstructions))], cached.thinkingLevel, {
+        response = await ask([...cached.messages, userMessage(summaryPrompt(customInstructions, keptScope(kept, preparation.isSplitTurn)))], cached.thinkingLevel, {
           sessionId: ctx.sessionManager.getSessionId(),
           disableContinuation: true,
           onPayload: (payload) => {
@@ -341,14 +359,15 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
       }
       const previous = getLatestCompactionEntry(branchEntries);
       const files = fileLists(preparation.fileOps, previous?.details as Details);
-      ours = summary + formatFiles(files);
+      const { usage } = response, saved = summary + formatFiles(files);
+      ours = { summary: saved, usage, recordUsage: () => recordDiscardedUsage({ ...response, usage }) };
       if (uncached) ctx.ui.notify(`pi-utils compact: ${uncached}, so the summary was made at the full input price`, "info");
       return {
         compaction: {
-          summary: ours,
+          summary: saved,
           firstKeptEntryId: preparation.firstKeptEntryId,
           tokensBefore: preparation.tokensBefore,
-          usage: response.usage,
+          usage,
           details: files,
         },
       };
@@ -359,9 +378,11 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
   });
   // The runner lets a later session_before_compact handler replace our result, so say so instead of failing silently.
   pi.on("session_compact", (event, ctx) => {
-    const notice = overrideNotice(ours, event.compactionEntry, event.fromExtension);
+    const notice = overrideNotice(ours?.summary, event.compactionEntry, event.fromExtension);
+    // The saved entry counts our usage when it carries it, also under a summary another handler edited.
+    if (ours && !isDeepStrictEqual(event.compactionEntry.usage, ours.usage)) ours.recordUsage();
     ours = undefined;
     if (notice) ctx.ui.notify(`pi-utils compact: ${notice}; turn one of the two off`, "warning");
   });
-  pi.on("session_compact_failed", () => { ours = undefined; });
+  pi.on("session_compact_failed", () => { ours?.recordUsage(); ours = undefined; });
 }

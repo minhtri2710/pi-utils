@@ -20,9 +20,8 @@ export function shouldIdleCompact(state: { config: IdleCompactConfig; idle: bool
 /**
  * While a large session sits idle, compacts it shortly before its prompt cache entry expires: the summary request reads the
  * conversation from that cache (compact.ts), and the next message sends the summary instead of reprocessing the whole context.
- * One timer, armed at `agent_settled`, counted from the last request, and at each `cache_warming_decision`
- * whose action is "warm" while idle (the refresh follows at once; a later extension may still override it, which the event does
- * not show, so the timer then counts from a refresh that did not happen), and cancelled by `agent_start`, `model_select`,
+ * One timer, armed at `agent_settled`, counted from the last request, and again by each cache refresh the provider answers while
+ * idle (Pi sends no other session request then; a refresh that is skipped or fails leaves the timer as it is), and cancelled by `agent_start`, `model_select`,
  * `session_start`, `session_tree` and `session_shutdown`. The TTL is the model's `promptCache` for the retention in PI_CACHE_RETENTION (Pi's own rule). The config
  * is read again when the timer fires; a failed compaction is reported and not retried.
  */
@@ -55,7 +54,7 @@ export function registerIdleCompact(pi: ExtensionAPI, getConfig: () => IdleCompa
     timer.unref?.();
   };
   pi.on("agent_settled", async (_event, ctx) => arm(ctx, cache.ageMs()));
-  pi.on("cache_warming_decision", (event, ctx) => { if (event.action === "warm" && ctx.isIdle()) arm(ctx, 0); });
+  pi.on("after_provider_response", (event, ctx) => { if (event.status < 400 && ctx.isIdle()) arm(ctx, 0); });
   pi.on("agent_start", async () => cancel());
   pi.on("model_select", async () => cancel());
   pi.on("session_start", async () => cancel());

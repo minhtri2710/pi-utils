@@ -30,7 +30,7 @@ function sse(reply: Reply) {
  * A real Pi session with pi-utils on Pi's Anthropic provider, whose requests go to a local server that records each body as sent. The
  * tools are offered through codemode only, so requests leave out declarations the session's messages hold. The model has the capabilities of current Claude models and a cache lifetime of 11 seconds, so the idle timer fires after 1 second.
  */
-async function start(t: test.TestContext, config: unknown, replies: Reply[], extra: (pi: ExtensionAPI) => void = () => {}) {
+async function start(t: test.TestContext, config: unknown, replies: Reply[], extra: (pi: ExtensionAPI) => void = () => {}, keepRecentTokens = 1) {
   const dir = mkdtempSync(join(tmpdir(), "pi-utils-cache-session-")), agentDir = join(dir, "agent-files");
   const env = { PI_CODING_AGENT_DIR: dir, PI_CACHE_RETENTION: undefined };
   for (const [name, value] of Object.entries(env)) {
@@ -54,7 +54,7 @@ async function start(t: test.TestContext, config: unknown, replies: Reply[], ext
     id, name: id, reasoning: true, input: ["text" as const], contextWindow: 1_000_000, maxTokens: 64_000, cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }, promptCache: { short: 11 },
     compat: { forceAdaptiveThinking: true, supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true, supportsStrictTools: true },
   });
-  const settingsManager = SettingsManager.inMemory({ compaction: { keepRecentTokens: 1 }, cacheWarming: "off", defaultTools: ["+codemode"] });
+  const settingsManager = SettingsManager.inMemory({ compaction: { keepRecentTokens }, cacheWarming: "off", defaultTools: ["+codemode"] });
   const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir, settingsManager, noSkills: true, extensionFactories: [createCodemodeExtension({ mode: "only" }), utils, extra] });
   await resourceLoader.reload();
   const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
@@ -143,6 +143,59 @@ test("with compact on, /compact continues the cached conversation, and a tool ca
   assert.match(s.summary()!, /^the summary/);
   assert.equal(s.session.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "compaction").length, 1, "the discarded reply is counted");
   assert.deepEqual(s.notes, ["info: pi-utils compact: the model called a tool instead of summarizing, so the summary was made at the full input price"]);
+});
+
+/** The first kept entry of the last compaction and the text of the summary request. */
+function cut(s: Awaited<ReturnType<typeof start>>) {
+  const branch = s.session.sessionManager.getBranch(), compaction = branch.findLast((entry) => entry.type === "compaction")!;
+  const first = branch.find((entry) => entry.id === (compaction as { firstKeptEntryId: string }).firstKeptEntryId)!;
+  const asked = s.bodies.at(-1)!.messages.findLast((message) => message.role === "user")!.content as { text: string }[];
+  return { message: (first as { message: { role: string; content: unknown } }).message, request: asked.at(-1)!.text };
+}
+
+test("the continued request says where the messages Pi keeps start, and that a split turn's start is to be summarized", async (t) => {
+  await t.test("the cut is inside a turn", async (t) => {
+    const s = await start(t, { compact: { enabled: true }, ...FAR }, [{ text: "answer ONE" }, { tool: "codemode", input: { code: "return 'TOOL'" } }, { text: "answer TWO" }, SUMMARY]);
+    await s.session.prompt("question ONE");
+    await s.session.prompt("question TWO");
+    await s.session.compact();
+    assertSharesPrefix(s.bodies.at(-2)!, s.bodies.at(-1)!);
+    const { message, request } = cut(s);
+    assert.equal(message.role, "assistant");
+    assert.match(bytes(message.content), /answer TWO/);
+    assert.match(request, /the last 1 messages before this request/);
+    assert.match(request, /the assistant message that starts with the text "answer TWO"/);
+    assert.match(request, /start in the middle of a turn/);
+  });
+  await t.test("the cut is between turns", async (t) => {
+    const long = "question TWO " + "x".repeat(400);
+    const s = await start(t, { compact: { enabled: true }, ...FAR }, [{ text: "answer ONE" }, { text: "answer TWO" }, SUMMARY], undefined, 50);
+    await s.session.prompt("question ONE");
+    await s.session.prompt(long);
+    await s.session.compact();
+    const { message, request } = cut(s);
+    assert.equal(message.role, "user");
+    assert.match(request, /the last 2 messages before this request/);
+    assert.match(request, /the user message that starts with the text "question TWO x/);
+    assert.doesNotMatch(request, /middle of a turn/);
+  });
+});
+
+test("a paid summary another handler replaces, or cancels, is counted once; a saved one is counted by its compaction", async (t) => {
+  const replaced = (pi: ExtensionAPI) => pi.on("session_before_compact", (event) => ({
+    compaction: { summary: "theirs", firstKeptEntryId: event.preparation.firstKeptEntryId, tokensBefore: 1 },
+  }));
+  const cancelled = (pi: ExtensionAPI) => pi.on("session_before_compact", () => ({ cancel: true }));
+  for (const [name, extra, records] of [["replaced", replaced, 1], ["cancelled", cancelled, 1], ["saved", undefined, 0]] as const) {
+    await t.test(name, async (t) => {
+      const s = await start(t, { compact: { enabled: true }, ...FAR }, [{ text: "answer" }, { text: "answer" }, SUMMARY], extra);
+      await s.session.prompt("question");
+      await s.session.prompt("question");
+      await s.session.compact().catch((error: Error) => assert.match(error.message, /cancelled/));
+      assert.equal(s.bodies.length, 3);
+      assert.equal(s.session.sessionManager.getEntries().filter((entry) => entry.type === "usage" && entry.kind === "compaction").length, records);
+    });
+  }
 });
 
 test("a summary on another model is sent as a new prompt without cache writes, and says so", async (t) => {
