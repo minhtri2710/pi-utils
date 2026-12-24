@@ -10,21 +10,25 @@ import utils from "./index.ts";
 import { continuePayload, trackPromptCache } from "./prompt-cache.ts";
 
 type Body = { model: string; max_tokens: number; messages: { role: string; content: unknown }[]; [key: string]: unknown };
-type Reply = ({ text: string } | { tool: string; input: unknown }) & { inputTokens?: number; truncated?: boolean };
+/** `truncated` ends the stream early, `hangs` leaves it open after the first text, and `times` repeats a tool call. */
+type Reply = ({ text: string } | { tool: string; input: unknown; times?: number }) & { inputTokens?: number; truncated?: boolean; hangs?: boolean };
 
 /** An SSE reply of Anthropic's Messages API. */
 function sse(reply: Reply) {
-  const block = "text" in reply ? { type: "text", text: "" } : { type: "tool_use", id: "toolu_1", name: reply.tool, input: {} };
+  const block = (index: number) => "text" in reply ? { type: "text", text: "" } : { type: "tool_use", id: `toolu_${index + 1}`, name: reply.tool, input: {} };
   const delta = "text" in reply ? { type: "text_delta", text: reply.text } : { type: "input_json_delta", partial_json: JSON.stringify(reply.input) };
+  const blocks = Array.from({ length: "text" in reply ? 1 : reply.times ?? 1 }, (_, index) => [
+    { type: "content_block_start", index, content_block: block(index) },
+    { type: "content_block_delta", index, delta },
+    { type: "content_block_stop", index },
+  ]);
   const events = [
     { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "claude", content: [], stop_reason: null, usage: { input_tokens: reply.inputTokens ?? 5000, output_tokens: 1 } } },
-    { type: "content_block_start", index: 0, content_block: block },
-    { type: "content_block_delta", index: 0, delta },
-    { type: "content_block_stop", index: 0 },
+    ...blocks.flat(),
     { type: "message_delta", delta: { stop_reason: "text" in reply ? "end_turn" : "tool_use" }, usage: { output_tokens: 5 } },
     { type: "message_stop" },
   ];
-  return (reply.truncated ? events.slice(0, 2) : events).map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+  return (reply.hangs ? events.slice(0, 3) : reply.truncated ? events.slice(0, 2) : events).map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 }
 
 /**
@@ -46,7 +50,9 @@ async function start(t: test.TestContext, config: unknown, replies: Reply[], ext
     let raw = "";
     for await (const chunk of request) raw += chunk;
     bodies.push(JSON.parse(raw));
-    response.writeHead(200, { "content-type": "text/event-stream" }).end(sse(replies.shift()!));
+    const reply = replies.shift()!;
+    response.writeHead(200, { "content-type": "text/event-stream" }).write(sse(reply));
+    if (!reply.hangs) response.end();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => { server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -179,6 +185,63 @@ test("the continued request says where the messages Pi keeps start, and that a s
     assert.match(request, /the last 2 messages before this request/);
     assert.match(request, /the user message that starts with the text "question TWO x/);
     assert.doesNotMatch(request, /middle of a turn/);
+  });
+});
+
+test("what an ordinary session holds besides prompts and answers keeps the cache, with the kept part named as the request shows it", async (t) => {
+  type Session = Awaited<ReturnType<typeof start>>["session"];
+  const long = (name: string) => `question ${name} ${"x".repeat(400)}`;
+  const note = (session: Session) => session.sendCustomMessage({ customType: "note", content: "a note", display: false }, { triggerTurn: false });
+  const answerEntry = (session: Session, text: string) => session.sessionManager.getBranch().find((entry) => entry.type === "message" && entry.message.role === "assistant" && bytes(entry.message.content).includes(text))!.id;
+  const abort = async (session: Session, prompt: string) => {
+    const answering = new Promise<void>((resolve) => { session.subscribe((event) => { if (event.type === "message_update" && bytes(event.message).includes("PARTIAL")) resolve(); }); });
+    const run = session.prompt(prompt);
+    await answering;
+    await session.abort();
+    await run;
+  };
+  const [ONE, TWO, THREE, FOUR, PARTIAL] = ["ONE", "TWO", "THREE", "FOUR", "PARTIAL"].map((name) => ({ text: `answer ${name}` })) as [Reply, Reply, Reply, Reply, Reply];
+  /** The kept messages' number and the start of the first, or why the cache is not used. */
+  type Expected = { kept: number; from: string; split?: boolean } | { refused: string };
+  const cases: [name: string, replies: Reply[], act: (session: Session) => Promise<unknown>, expected: Expected, keepRecentTokens?: number][] = [
+    ["a custom message before the last prompt", [ONE, TWO], async (session) => { await session.prompt("question ONE"); await note(session); await session.prompt(long("TWO")); },
+      { kept: 2, from: 'user message that starts with the text "question TWO' }],
+    ["a custom message after the last answer", [ONE, TWO], async (session) => { await session.prompt("question ONE"); await session.prompt(long("TWO")); await note(session); },
+      { kept: 3, from: 'user message that starts with the text "question TWO' }],
+    ["an earlier compaction", [ONE, TWO, SUMMARY, THREE, FOUR], async (session) => { await session.prompt("question ONE"); await session.prompt(long("TWO")); await session.compact(); await session.prompt(long("THREE")); await session.prompt(long("FOUR")); },
+      { kept: 2, from: 'user message that starts with the text "question FOUR' }],
+    ["a branch summary", [ONE, TWO, { text: "the branch" }, THREE, FOUR], async (session) => { await session.prompt("question ONE"); await session.prompt(long("TWO")); await session.navigateTree(answerEntry(session, "ONE"), { summarize: true }); await session.prompt("question THREE"); await session.prompt(long("FOUR")); },
+      { kept: 2, from: 'user message that starts with the text "question FOUR' }],
+    ["a thinking level change, where Pi cuts", [ONE, TWO], async (session) => { await session.prompt("question ONE"); session.setThinkingLevel("high"); await session.prompt(long("TWO")); },
+      { kept: 2, from: 'user message that starts with the text "question TWO' }],
+    ["two tool calls in one answer, where Pi cuts", [ONE, { tool: "codemode", input: { code: "return 'R'" }, times: 2 }, TWO], async (session) => { await session.prompt("question ONE"); await session.prompt(long("TWO")); },
+      { kept: 4, from: "assistant message that calls codemode {\"code\":\"return 'R'\"}, codemode {\"code\":\"return 'R'\"}", split: true }, 30],
+    ["an aborted last answer", [ONE, TWO, { ...PARTIAL, hangs: true }], async (session) => { await session.prompt("question ONE"); await session.prompt("question TWO"); await abort(session, long("THREE")); },
+      { kept: 2, from: 'user message that starts with the text "question THREE' }],
+    ["an aborted answer among the kept messages, which requests leave out", [ONE, { ...PARTIAL, hangs: true }, THREE], async (session) => { await session.prompt("question ONE"); await abort(session, long("TWO")); await session.prompt(long("THREE")); },
+      { kept: 3, from: 'user message that starts with the text "question TWO' }, 150],
+    ["an edit of a message the last request held", [ONE, TWO], async (session) => { await session.prompt("question ONE"); await session.prompt(long("TWO")); session.sessionManager.appendContextEdit(answerEntry(session, "ONE"), { content: [{ type: "text", text: "edited" }] }); },
+      { refused: "the conversation changed since its last request" }],
+    ["an edit that removes the last answer", [ONE, TWO], async (session) => { await session.prompt("question ONE"); await session.prompt(long("TWO")); session.sessionManager.appendContextEdit(answerEntry(session, "TWO"), null); },
+      { refused: "the last request cannot be repeated exactly" }],
+  ];
+  for (const [name, replies, act, expected, keepRecentTokens = 50] of cases) await t.test(name, async (t) => {
+    const s = await start(t, { compact: { enabled: true }, ...FAR }, [...replies, SUMMARY], undefined, { keepRecentTokens });
+    await act(s.session);
+    const last = s.bodies.at(-1)!, before = s.bodies.length;
+    await s.session.compact();
+    assert.equal(s.bodies.length, before + 1);
+    if ("refused" in expected) {
+      assert.equal(s.bodies.at(-1)!.tools, undefined);
+      assert.deepEqual(s.notes, [`info: pi-utils compact: ${expected.refused}, so the summary was made at the full input price`]);
+      return;
+    }
+    assertSharesPrefix(last, s.bodies.at(-1)!);
+    assert.deepEqual(s.notes, []);
+    const { request } = cut(s);
+    assert.ok(request.includes(`the last ${expected.kept} messages before this request`), request.slice(-1500));
+    assert.ok(request.includes(`The first of them is the ${expected.from}`), request.slice(-1500));
+    assert.equal(request.includes("start in the middle of a turn"), expected.split ?? false);
   });
 });
 

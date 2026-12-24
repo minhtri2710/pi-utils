@@ -1,4 +1,4 @@
-import { getPromptCacheTtlMs, type Message, type Model } from "@earendil-works/pi-ai";
+import { contentText, getPromptCacheTtlMs, type Message, type Model } from "@earendil-works/pi-ai";
 import { convertToLlm, type ContextWithSystemEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type Payload = Record<string, unknown>;
@@ -27,6 +27,14 @@ function declaredMessages(messages: SentRequest["messages"], payload: Payload) {
   const keep = <T extends { name: string }>(tools: T[] | undefined) => tools?.filter((tool) => declared.has(tool.name.toLowerCase()));
   return messages.map((message) => message.role === "system" ? { ...message, toolsAdded: keep(message.toolsAdded), toolsRemoved: keep(message.toolsRemoved) } : message);
 }
+
+/** Pi leaves answers that were aborted or failed out of requests. */
+export const isUnfinished = (message: Message) => message.role === "assistant" && (message.stopReason === "aborted" || message.stopReason === "error");
+
+/** An unfinished answer to the last request as plain text: left out, the messages after it would follow that request's own last one and change how it is sent. */
+const asText = (message: Message): Message => message.role === "assistant" && isUnfinished(message)
+  ? { ...message, stopReason: "stop", content: [{ type: "text", text: `[This answer was stopped before it was finished.] ${contentText(message.content)}`.trim() }] }
+  : message;
 
 /** A payload message without what may differ over the same cached text: the moving cache marker, and a lone text block written as a string. */
 const cachedForm = (message: unknown) => JSON.stringify(message, (key, value) =>
@@ -89,7 +97,7 @@ export function trackPromptCache(pi: ExtensionAPI) {
       if (at < 0 || added.some((entry) => entry.type === "compaction" || (entry.type === "context_edit" && !ids.has(entry.targetId)))) return "the conversation changed since its last request";
       const tail = ctx.sessionManager.buildSessionProjection().entries.flatMap((entry) => ids.has(entry.sourceEntry.id) ? entry.messages : []);
       const sent = (last.payload.context as { messages: Message[] } | undefined)?.messages ?? convertToLlm(declaredMessages(last.messages, last.payload));
-      return { messages: [...sent, ...convertToLlm(tail)], payload: last.payload, thinkingLevel: last.thinkingLevel };
+      return { messages: [...sent, ...convertToLlm(tail).map(asText)], payload: last.payload, thinkingLevel: last.thinkingLevel };
     },
   };
 }

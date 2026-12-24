@@ -2,7 +2,7 @@ import { contentText, retryAssistantCall, uuidv7, type AssistantMessage, type Me
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { convertToLlm, getLatestCompactionEntry, serializeConversation, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Config } from "./config.ts";
-import { continuePayload, type PromptCache } from "./prompt-cache.ts";
+import { continuePayload, isUnfinished, type PromptCache } from "./prompt-cache.ts";
 
 const PROMPT_HEAD = `CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.
 
@@ -142,7 +142,7 @@ export function summaryPrompt(customInstructions?: string, scope = "") {
 }
 
 /**
- * The messages of `sent`, as the request holds them, that Pi keeps from `firstKeptEntryId` on. Undefined when the cut cannot be
+ * The messages of `sent`, as the request holds them, that Pi keeps from `firstKeptEntryId` on; none when an edit removed them. Undefined when the cut cannot be
  * placed: another extension may rewrite messages before they are sent, but one that adds, drops or reorders them moves the cut.
  */
 function keptMessages(ctx: ExtensionContext, sent: Message[], firstKeptEntryId: string): Message[] | undefined {
@@ -152,23 +152,27 @@ function keptMessages(ctx: ExtensionContext, sent: Message[], firstKeptEntryId: 
   if (at < 0) return undefined;
   const own = spoken(convertToLlm(entries.flatMap((entry) => entry.messages))), said = spoken(sent);
   const kept = spoken(convertToLlm(entries.slice(at).flatMap((entry) => entry.messages))).length;
-  if (kept === 0 || own.length !== said.length || own.some((message, index) => message.role !== said[index]!.role)) return undefined;
-  return said.slice(-kept);
+  if (own.length !== said.length || own.some((message, index) => message.role !== said[index]!.role)) return undefined;
+  return said.slice(said.length - kept).filter((message) => !isUnfinished(message));
 }
 
-/** Tells a summary request that follows the whole conversation where the messages Pi keeps after the summary start. */
+/**
+ * Tells a summary request that follows the whole conversation where the messages Pi keeps after the summary start. Pi also calls a
+ * turn split when the cut falls on an entry without a message right before a prompt, such as a thinking level change.
+ */
 export function keptScope(kept: Message[], isSplitTurn: boolean) {
   const [first] = kept;
-  const text = first ? contentText(first.content).trim().slice(0, 300) : "";
-  const calls = first?.role === "assistant" ? first.content.flatMap((block) => block.type === "toolCall" ? [`${block.name} ${JSON.stringify(block.arguments).slice(0, 300)}`] : []) : [];
+  if (!first) return "";
+  const text = contentText(first.content).trim().slice(0, 300);
+  const calls = first.role === "assistant" ? first.content.flatMap((block) => block.type === "toolCall" ? [`${block.name} ${JSON.stringify(block.arguments).slice(0, 300)}`] : []) : [];
   const start = [text && `starts with the text ${JSON.stringify(text)}`, calls.length && `calls ${calls.join(", ")}`].filter(Boolean).join(" and ") || "has no text";
   return `
 Scope of the summary: the last ${kept.length} messages before this request (user, assistant and tool result messages) stay in the\
- conversation word for word, right after your summary. The first of them is the ${first?.role} message that ${start}.
+ conversation word for word, right after your summary. The first of them is the ${first.role} message that ${start}.
 Summarize only what comes before that message. Use the kept messages only as context, to judge what matters: do not summarize,\
  list or quote them in any section, "All user messages" included. "Current Work", "Pending Tasks" and "Optional Next Step"\
  describe the state just before the first kept message.
-${isSplitTurn ? "The kept messages start in the middle of a turn: the user message that began the turn and the work before the first kept message are not kept, so your summary must cover them.\n" : ""}`;
+${isSplitTurn && first.role !== "user" ? "The kept messages start in the middle of a turn: the user message that began the turn and the work before the first kept message are not kept, so your summary must cover them.\n" : ""}`;
 }
 
 /** The conversation, the turn prefix (if split), the previous summary if any, then the summary request. */
