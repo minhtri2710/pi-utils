@@ -4,9 +4,10 @@ import { DynamicBorder, getAgentDir, getSettingsListTheme, type ExtensionAPI, ty
 import { SettingsList, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { registerAutocomplete } from "./autocomplete.ts";
 import { registerCodemodeGuide, registerWorkerCodemodeGuide } from "./codemode-guide.ts";
-import { registerCompact } from "./compact.ts";
+import { registerCompact, type IdleRun } from "./compact.ts";
 import { registerIdleCompact } from "./idle-compact.ts";
 import { registerModelFallback } from "./model-fallback.ts";
+import { trackPromptCache } from "./prompt-cache.ts";
 import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
 import { registerToolOutput } from "./tool-output.ts";
@@ -88,7 +89,8 @@ export default function (pi: ExtensionAPI) {
     return loadError === undefined;
   }
 
-  registerIdleCompact(pi, () => { reload(); return config.idleCompact; });
+  const promptCache = trackPromptCache(pi), idleRun: IdleRun = { active: false };
+  registerIdleCompact(pi, () => { reload(); return config.idleCompact; }, promptCache, idleRun);
   const autocomplete = registerAutocomplete(pi, () => { reload(); return { ...config.autocomplete, levels: presetLevels(config.presets) }; });
 
   // Registered at load, and again by each session start: a shutdown that is no reload withdraws the worker guides and the
@@ -135,7 +137,7 @@ export default function (pi: ExtensionAPI) {
     offered.shutdown(event.reason);
   });
 
-  registerCompact(pi, (ctx) => { reload((message, level) => ctx.ui.notify(message, level)); return config; });
+  registerCompact(pi, (ctx) => { reload((message, level) => ctx.ui.notify(message, level)); return config; }, promptCache, idleRun);
   registerCodemodeGuide(pi, (ctx) => { reload(ctx && ((message, level) => ctx.ui.notify(message, level))); return config; });
   registerReadGuard(pi);
   registerToolOutput(pi, () => { reload(); return { bashOutput: config.bashOutput.enabled, editDiff: config.editDiff.enabled }; });

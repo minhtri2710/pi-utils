@@ -159,15 +159,19 @@ It works only in interactive Pi. If another extension replaced the editor with o
 
 ## Idle compact
 
-*Compacting* replaces older messages with a summary. After a turn ends, a timer is set to 90% of the model's cache lifetime. When it fires, Pi compacts if it is still idle, nothing is queued and the conversation holds at least `minTokens` tokens.
+*Compacting* replaces older messages with a summary. After a turn ends, a timer is set to 90% of the model's cache lifetime, counted from the last request. When it fires, Pi compacts if it is still idle, nothing is queued and the conversation holds at least `minTokens` tokens.
 
 There is no timer when the model has no known cache lifetime, or one below `minCacheTtlSeconds`. Claude models from Anthropic, GitHub Copilot and Radius last 5 minutes by default and 1 hour with `PI_CACHE_RETENTION=long`, so with the starting settings they need the latter.
+
+The summary request repeats your last request and adds the summary instruction, so the provider reads the conversation from its cache at the lower price. This also happens when `compact` is off, and it uses the instruction described under [Compact](#compact). If the cache cannot be used, for example because it expired while the computer slept, idle compaction is skipped and a message gives the reason. With `compact` on and a `compact.model` other than your current model, that model has no cache of the conversation: the summary is then made at the full input price, and a message says so.
 
 With a 200,000-token model, Pi's own automatic compaction usually happens first.
 
 ## Compact
 
 Replaces the instruction Pi uses to summarize, for `/compact` and automatic compaction. Text after `/compact` is added to the instruction. It uses your current model, or `compact.model`.
+
+While the prompt cache of your last request is still valid, the summary request continues that request and reads the conversation from the cache. Otherwise the conversation is sent as a new, uncached request with long tool results cut. That is also done when the summary runs on another model, when the conversation is too long for the model, or when the model calls a tool instead of summarizing. A message gives the reason when a known cache was not used.
 
 If the summary fails, compaction is cancelled and an error is shown. The exception is when the conversation is already too long for the model: then Pi's own compaction runs and a warning is shown.
 

@@ -37,7 +37,7 @@ function retention(t: test.TestContext, value: "long" | undefined) {
 function setup(promptCache: { short?: number; long?: number } | undefined) {
   const handlers: Record<string, Function> = {}, notes: string[] = [];
   let compactions = 0, idle = true, failWith: Error | undefined;
-  registerIdleCompact({ on: (name: string, fn: Function) => { handlers[name] = fn; } } as never, () => config);
+  registerIdleCompact({ on: (name: string, fn: Function) => { handlers[name] = fn; } } as never, () => config, { ageMs: () => 0 }, { active: false });
   const ctx = {
     model: { provider: "p", id: "m", promptCache },
     isIdle: () => idle, hasPendingMessages: () => false, getContextUsage: () => ({ tokens: 300_000 }),

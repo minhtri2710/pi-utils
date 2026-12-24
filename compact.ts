@@ -1,7 +1,8 @@
-import { contentText, retryAssistantCall, uuidv7, type AssistantMessage, type Message, type RetryPolicy } from "@earendil-works/pi-ai";
+import { contentText, retryAssistantCall, uuidv7, type AssistantMessage, type Message, type RetryPolicy, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { convertToLlm, getLatestCompactionEntry, serializeConversation, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Config } from "./config.ts";
+import { continuePayload, type PromptCache } from "./prompt-cache.ts";
 
 const PROMPT_HEAD = `CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.
 
@@ -134,16 +135,19 @@ const PROMPT_TAIL = `
 REMINDER: Do NOT call any tools. Respond with plain text only — an <analysis> block followed by a <summary> block. Tool calls will be rejected and you will fail the task.
 `;
 
-/** The conversation, the turn prefix (if split), the previous summary if any, then the prompt; /compact text goes in as "Additional Instructions". */
-export function buildPrompt(conversation: string, previousSummary?: string, customInstructions?: string, turnPrefix?: string) {
+/** The summary request; /compact text goes in as "Additional Instructions". */
+export function summaryPrompt(customInstructions?: string) {
   const extra = customInstructions?.trim();
+  return [PROMPT_HEAD, extra ? `\nAdditional Instructions:\n${extra}\n` : "", PROMPT_TAIL].join("");
+}
+
+/** The conversation, the turn prefix (if split), the previous summary if any, then the summary request. */
+export function buildPrompt(conversation: string, previousSummary?: string, customInstructions?: string, turnPrefix?: string) {
   return [
     `<conversation>\n${conversation}\n</conversation>\n\n`,
     turnPrefix ? `<turn-prefix>\n${turnPrefix}\n</turn-prefix>\n\n` : "",
     previousSummary ? `<previous-summary>\n${previousSummary}\n</previous-summary>\n\n` : "",
-    PROMPT_HEAD,
-    extra ? `\nAdditional Instructions:\n${extra}\n` : "",
-    PROMPT_TAIL,
+    summaryPrompt(customInstructions),
   ].join("");
 }
 
@@ -215,20 +219,26 @@ function summaryModel(ctx: ExtensionContext, key: string | undefined) {
 /** Pi's retry defaults (settings-defaults.js), for a settings file that sets none. */
 const RETRY_DEFAULTS = { enabled: true, maxRetries: 3, baseDelayMs: 2000 };
 
+/** An idle compaction in progress, shared with idle-compact: it runs here even while compact is off, and `skipped` tells why it was not worth its price. */
+export type IdleRun = { active: boolean; skipped?: string };
+
 /**
- * Replaces Pi's summarizer while compact is enabled. A failure cancels the compaction, because Pi runs its own
+ * Replaces Pi's summarizer while compact is enabled, and for every idle compaction. While the session's prompt cache is warm, the
+ * summary request continues the cached conversation, so its prefix costs the cache-read price. Otherwise the conversation is sent as
+ * a new prompt, uncached and with long tool results cut; an idle compaction on the session's model is skipped instead, as it costs
+ * the same later and only if the user returns. A failure cancels the compaction, because Pi runs its own
  * prompt whenever a handler returns nothing (and swallows thrown errors), so falling through would hide the failure.
  * Overflow recovery is the exception: Pi never retries a cancelled one and the turn would die over the window,
  * so there a failure falls through to Pi's own compaction, with a warning.
  */
-export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionContext) => Config) {
+export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionContext) => Config, cache: PromptCache, idle: IdleRun) {
   /** The summary our handler last returned, so session_compact can tell whether it survived. */
   let ours: string | undefined;
   pi.on("session_before_compact", async (event, ctx) => {
     // A compaction that ended with neither session_compact nor session_compact_failed (Pi found no saved entry) must not leave its summary to the next one.
     ours = undefined;
     const { enabled, model: key } = getConfig(ctx).compact;
-    if (!enabled) return;
+    if (!enabled && !idle.active) return;
     const { preparation, branchEntries, customInstructions, signal } = event;
     const fail = (message: string) => {
       const fallback = failure(event.reason);
@@ -236,7 +246,7 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
       return fallback;
     };
     let model;
-    try { model = summaryModel(ctx, key); } catch (error) { return fail((error as Error).message); }
+    try { model = summaryModel(ctx, enabled ? key : undefined); } catch (error) { return fail((error as Error).message); }
     if (!model) return fail("no model is selected");
     // One record per response: a retried attempt is recorded when its retry is scheduled, and an abort during the backoff returns that same usage again.
     const recorded = new WeakSet<object>();
@@ -253,23 +263,56 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
       } catch {}
     };
     try {
-      const hasSplitPrefix = preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0;
-      const conversation = serializeConversation(convertToLlm(hasSplitPrefix ? preparation.messagesToSummarize : [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]));
-      const turnPrefix = hasSplitPrefix ? serializeConversation(convertToLlm(preparation.turnPrefixMessages)) : undefined;
-      const prompt: Message = { role: "user", content: [{ type: "text", text: buildPrompt(conversation, preparation.previousSummary, customInstructions, turnPrefix) }], timestamp: Date.now() };
-      // Same request options as Pi's own summarizer: the session's thinking level on a reasoning model, no prompt cache.
-      const reasoning = model.reasoning && ctx.thinkingLevel && ctx.thinkingLevel !== "off" ? ctx.thinkingLevel : undefined;
       // Pi's own summarizer takes the same policy from settings.retry (getRetrySettings).
       const retry = (pi.getSettings() as { retry?: Partial<RetryPolicy> }).retry;
       const policy: RetryPolicy = { ...RETRY_DEFAULTS, ...retry };
+      const ask = (messages: Message[], thinkingLevel: ExtensionContext["thinkingLevel"], options: SimpleStreamOptions) => {
+        const reasoning = model.reasoning && thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : undefined;
+        let last: AssistantMessage | undefined;
+        return retryAssistantCall(
+          async () => (last = await ctx.modelRegistry.streamSimple(model, { messages }, { signal, reasoning, ...options }).result()),
+          policy,
+          signal,
+          { onRetryScheduled: () => { if (last) recordDiscardedUsage(last); } },
+        );
+      };
+      const userMessage = (text: string): Message => ({ role: "user", content: [{ type: "text", text }], timestamp: Date.now() });
 
-      let last: AssistantMessage | undefined;
-      const response = await retryAssistantCall(
-        async () => (last = await ctx.modelRegistry.streamSimple(model, { messages: [prompt] }, { signal, reasoning, cacheRetention: "none", sessionId: uuidv7() }).result()),
-        policy,
-        signal,
-        { onRetryScheduled: () => { if (last) recordDiscardedUsage(last); } },
-      );
+      let response: AssistantMessage | undefined;
+      // An overflowing conversation cannot be continued.
+      const cached = event.reason === "overflow" ? undefined : cache.conversation(ctx, model);
+      /** Why the prompt cache of a known request was not used. */
+      let uncached = typeof cached === "string" ? cached : undefined;
+      if (cached && typeof cached !== "string") {
+        // As Pi's cache warming repeats a request: same session, default retention, and the provider's thread state left alone.
+        response = await ask([...cached.messages, userMessage(summaryPrompt(customInstructions))], cached.thinkingLevel, {
+          sessionId: ctx.sessionManager.getSessionId(),
+          disableContinuation: true,
+          onPayload: (payload) => {
+            const continued = continuePayload(cached.payload, payload as Record<string, unknown>);
+            if (continued) return continued;
+            // Thrown before anything is sent: a different prefix would be written to the cache at more than the input price.
+            throw new Error(uncached = "the last request cannot be repeated exactly");
+          },
+        });
+        // With the session's tools in the request the model can call one; the request without tools still gives a summary.
+        if (!uncached && !idle.active && !signal.aborted && response.content.some((block) => block.type === "toolCall")) {
+          recordDiscardedUsage(response);
+          uncached = "the model called a tool instead of summarizing";
+        }
+        if (uncached) response = undefined;
+      }
+      if (!response && idle.active && model.provider === ctx.model?.provider && model.id === ctx.model.id) {
+        idle.skipped = uncached ?? "no request of this conversation is cached";
+        return { cancel: true };
+      }
+      if (!response) {
+        const hasSplitPrefix = preparation.isSplitTurn && preparation.turnPrefixMessages.length > 0;
+        const conversation = serializeConversation(convertToLlm(hasSplitPrefix ? preparation.messagesToSummarize : [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]));
+        const turnPrefix = hasSplitPrefix ? serializeConversation(convertToLlm(preparation.turnPrefixMessages)) : undefined;
+        // Same request options as Pi's own summarizer: the session's thinking level on a reasoning model, no prompt cache.
+        response = await ask([userMessage(buildPrompt(conversation, preparation.previousSummary, customInstructions, turnPrefix))], ctx.thinkingLevel, { cacheRetention: "none", sessionId: uuidv7() });
+      }
       if (signal.aborted) {
         recordDiscardedUsage(response);
         return { cancel: true };
@@ -299,6 +342,7 @@ export function registerCompact(pi: ExtensionAPI, getConfig: (ctx: ExtensionCont
       const previous = getLatestCompactionEntry(branchEntries);
       const files = fileLists(preparation.fileOps, previous?.details as Details);
       ours = summary + formatFiles(files);
+      if (uncached) ctx.ui.notify(`pi-utils compact: ${uncached}, so the summary was made at the full input price`, "info");
       return {
         compaction: {
           summary: ours,
