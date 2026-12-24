@@ -1,16 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { reportModelFallback, resetDemotedModels } from "@minhtri2710/pi-durable-shared/levels";
+import { clearModelCooldowns, modelCooldowns } from "@minhtri2710/pi-durable-shared/cooldowns";
+import { reportModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 import { failedAnswer, FALLBACK_NOTE, MAX_FALLBACKS, registerModelFallback } from "./model-fallback.ts";
+
+// Every switch records a cooldown in the agent directory: never the user's.
+const AGENT_DIR = mkdtempSync(join(tmpdir(), "pi-utils-fallback-agent-"));
+process.env.PI_CODING_AGENT_DIR = AGENT_DIR;
+process.once("exit", () => rmSync(AGENT_DIR, { recursive: true, force: true }));
 
 const levels = { medium: [{ model: "p/a" }, { model: "nokey/b" }, { model: "p/c", thinking: "high" as const }], hard: [{ model: "p/c" }, { model: "p/d" }] };
 
 function setup(enabled = true) {
+  clearModelCooldowns();
   const handlers: Record<string, Function> = {}, notes: string[] = [], thinking: string[] = [];
   let model = { provider: "p", id: "a" };
   const pi = {
@@ -40,7 +48,7 @@ test("a transient error switches to the next usable model of the current one's l
   const s = setup();
   assert.deepEqual(await s.settle("429 rate_limit_error: Too many requests"), { entries: [
     { type: "context_edit", targetId: "e1", replacement: null },
-    { type: "custom_message", customType: FALLBACK_NOTE, display: false, content: "[model fallback] main session: p/a failed (429 rate_limit_error: Too many requests); continuing on p/c. p/a is skipped for 30 minutes.", details: { sessionId: "s1", worker: "main session", from: "p/a", to: "p/c", reason: "429 rate_limit_error: Too many requests" } },
+    { type: "custom_message", customType: FALLBACK_NOTE, display: false, content: "[model fallback] main session: p/a failed (429 rate_limit_error: Too many requests); continuing on p/c. p/a is skipped for 30m.", details: { sessionId: "s1", worker: "main session", from: "p/a", to: "p/c", reason: "429 rate_limit_error: Too many requests" } },
   ], continue: true });
   assert.equal(s.current(), "p/c", "nokey/b has no credentials");
   assert.deepEqual(s.thinking, ["high"]);
@@ -73,11 +81,12 @@ test("a new user input or a completed turn forgets the tried models; one input s
   assert.equal(s.current(), "p/c");
   await s.handlers.turn_end!({ outcome: "completed" });
   await s.settle("429");
-  assert.equal(s.current(), "p/d", "p/a was demoted to the end of its level, so non-demoted p/d is picked first");
+  assert.equal(s.current(), "p/d", "p/a is cooling down, so p/d, which is not, is picked first");
   await s.handlers.input!({});
   let switched = 2;
   while ((await s.settle("429")).continue) { switched++; await s.handlers.turn_end!({ outcome: "completed" }); }
   assert.equal(switched, MAX_FALLBACKS + 2, "the input reset the count of switches");
+  assert.ok(modelCooldowns().has(s.current()), "the model of the last failure is cooling though no switch followed");
   assert.match(s.notes.at(-1)!, new RegExp(`stopped after ${MAX_FALLBACKS} model switches`));
 });
 
@@ -85,8 +94,8 @@ test("in a real session the switch leaves a hidden note the next model reads, an
   const directory = await mkdtemp(join(tmpdir(), "pi-utils-fallback-session-"));
   const agentDir = join(directory, "agent");
   t.after(() => rm(directory, { recursive: true, force: true }));
-  resetDemotedModels();
-  t.after(resetDemotedModels);
+  clearModelCooldowns();
+  t.after(() => { clearModelCooldowns(); });
   const faux = fauxProvider({ provider: "faux", models: [{ id: "a" }, { id: "b" }] });
   const sessionLevels = { hard: [{ model: "faux/a" }, { model: "faux/b" }] };
   // Pi's own retry off: the failed turn settles on its error, where the fallback takes over.
@@ -142,4 +151,14 @@ test("a note that lands after the failed answer does not hide it; a user message
   const user = { sourceEntry: { id: "u2" }, messages: [{ role: "user", content: "hi" }] };
   assert.deepEqual(failedAnswer([failed, note, note] as never), { entryId: "e1", error: "429" });
   assert.equal(failedAnswer([failed, user, note] as never), undefined);
+});
+
+test("the reset time in the error is how long the main session's failed model is skipped, and the session stays on the model it moved to", async () => {
+  const s = setup(), before = Date.now();
+  await s.settle('429: {"code":"model_cooldown","reset_seconds":326480}');
+  assert.equal(s.current(), "p/c");
+  assert.ok(modelCooldowns().get("p/a")! >= before + 326_480_000);
+  clearModelCooldowns();
+  assert.equal(await s.settle(undefined, "completed"), undefined);
+  assert.equal(s.current(), "p/c", "quota is back, but the session is not moved again");
 });

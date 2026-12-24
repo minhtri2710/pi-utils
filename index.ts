@@ -10,35 +10,41 @@ import { registerModelFallback } from "./model-fallback.ts";
 import { registerReadDescription } from "./read-description.ts";
 import { registerReadGuard, registerWorkerReadGuard } from "./read-guard.ts";
 import { registerToolOutput } from "./tool-output.ts";
-import { clearModelBusy, formatLevelsPrompt, markModelBusy, parseLevels, registerLevelsProvider, TASK_LEVELS, type LevelsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
+import { clearModelCooldowns, modelCooldowns } from "@minhtri2710/pi-durable-shared/cooldowns";
+import { clearModelBusy, formatLevelsPrompt, markModelBusy, parseLevels, parsePresets, presetLevels, registerLevelsProvider, TASK_LEVELS, type LevelsConfig, type PresetsConfig, type TaskLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { reloadGrace } from "@minhtri2710/pi-durable-shared/reload-grace";
-import { CONFIG_FILE, FEATURES, defaults, readConfig, writeEnabled, writeLevel, type Config, type FeatureId } from "./config.ts";
-import { entryText, LevelChooser, LevelEditor, levelsValue, type LevelEdit } from "./level-editor.ts";
+import { addPreset, CONFIG_FILE, FEATURES, defaults, editPresets, movePreset, readConfig, removePreset, renamePreset, setLevel, usePreset, writeEnabled, type Config, type FeatureId, type PresetsDraft } from "./config.ts";
+import { entryText, LevelChooser, LevelEditor, PresetList, presetsValue, untilText, type LevelEdit, type PresetActions } from "./level-editor.ts";
 
 const configFile = () => join(getAgentDir(), CONFIG_FILE);
-const LEVELS_ROW = "levels";
-const LEVELS_USAGE = "/utils levels | /utils level <easy|medium|hard> add <provider/id> [thinking] | remove <provider/id> | clear";
+const PRESETS_ROW = "presets";
+const USAGE = "/utils presets | preset use|add|remove <name> | level [preset] easy|medium|hard add <provider/id> [thinking]|remove <provider/id>|clear | cooldowns clear [provider/id]";
 
-/** The levels as lines for /utils: each level with its models in order, or that none is set. */
-export function levelsSummary(levels: LevelsConfig): string[] {
-  return TASK_LEVELS.map((level) => `${level}: ${levels[level]?.length ? levels[level]!.map(entryText).join(", ") : "not set"}`);
+const levelLine = (levels: LevelsConfig, level: TaskLevel) => `${level}: ${levels[level]?.length ? levels[level]!.map(entryText).join(", ") : "not set"}`;
+
+/** The presets as lines for /utils: each with its levels' models in order, the active one marked, then the models cooling down. */
+export function presetsSummary({ presets, active }: PresetsConfig, cooling: Map<string, number>): string[] {
+  return [
+    ...(presets.length ? presets.flatMap((preset) => [`${preset.name === active ? "* " : "  "}${preset.name}${preset.name === active ? " (active)" : ""}`, ...TASK_LEVELS.map((level) => `    ${levelLine(preset.levels, level)}`)]) : ["No presets yet: /utils preset add <name>"]),
+    ...(cooling.size ? ["Cooling down, skipped until:", ...[...cooling].map(([model, until]) => `  ${untilText(until)} ${model}`)] : []),
+  ];
 }
 
 /**
- * Applies `/utils level <level> add|remove|clear ...` to `levels` and returns the level and its new list; the model must be one the registry
+ * Applies `/utils level [preset] <level> add|remove|clear ...` to `levels` and returns the level and its new list; the model must be one the registry
  * knows (its auth is checked only when a level is used), and the entry is checked as pi-utils.json is.
  */
 export function editLevel(levels: LevelsConfig, args: string[], known: (provider: string, id: string) => boolean, file: string) {
   const [level, action, model, thinking, ...rest] = args;
-  if (!(TASK_LEVELS as readonly string[]).includes(level ?? "") || rest.length) throw new Error(`Use ${LEVELS_USAGE}`);
+  if (!(TASK_LEVELS as readonly string[]).includes(level ?? "") || rest.length) throw new Error(`Use ${USAGE}`);
   const current = levels[level as TaskLevel] ?? [];
   if (action === "clear" && model === undefined) return { level: level as TaskLevel, entries: [] };
   if (action === "remove" && model !== undefined && thinking === undefined) {
     if (!current.some((entry) => entry.model === model)) throw new Error(`${model} is not in level ${level}`);
     return { level: level as TaskLevel, entries: current.filter((entry) => entry.model !== model) };
   }
-  if (action !== "add" || model === undefined) throw new Error(`Use ${LEVELS_USAGE}`);
+  if (action !== "add" || model === undefined) throw new Error(`Use ${USAGE}`);
   const [entry] = parseLevels({ [level!]: [{ model, ...(thinking !== undefined ? { thinking } : {}) }] }, "the command")[level as TaskLevel]!;
   const parsed = parseModel(model);
   if (!parsed || !known(parsed.provider, parsed.modelId)) throw new Error(`Unknown model ${model}; it is not written to ${file}`);
@@ -83,7 +89,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   registerIdleCompact(pi, () => { reload(); return config.idleCompact; });
-  const autocomplete = registerAutocomplete(pi, () => { reload(); return { ...config.autocomplete, levels: config.levels }; });
+  const autocomplete = registerAutocomplete(pi, () => { reload(); return { ...config.autocomplete, levels: presetLevels(config.presets) }; });
 
   // Registered at load, and again by each session start: a shutdown that is no reload withdraws the worker guides and the
   // levels provider. A reload withdraws them after RELOAD_GRACE_MS, which leaves a next instance's registration in place and
@@ -92,7 +98,7 @@ export default function (pi: ExtensionAPI) {
     const unregister = [
       registerWorkerCodemodeGuide(() => { reload(); return config.codemodeGuide.enabled; }),
       registerWorkerReadGuard(),
-      registerLevelsProvider(() => { reload(); return config.levels; }),
+      registerLevelsProvider(() => { reload(); return presetLevels(config.presets); }),
     ];
     return () => { for (const item of unregister) item(); };
   });
@@ -133,7 +139,7 @@ export default function (pi: ExtensionAPI) {
   registerCodemodeGuide(pi, (ctx) => { reload(ctx && ((message, level) => ctx.ui.notify(message, level))); return config; });
   registerReadGuard(pi);
   registerToolOutput(pi, () => { reload(); return { bashOutput: config.bashOutput.enabled, editDiff: config.editDiff.enabled }; });
-  const fallback = registerModelFallback(pi, () => { reload(); return { enabled: config.modelFallback.enabled, levels: config.levels }; });
+  const fallback = registerModelFallback(pi, () => { reload(); return { enabled: config.modelFallback.enabled, levels: presetLevels(config.presets) }; });
   offered.offer();
 
   pi.on("agent_start", async (_event, ctx) => { running = true; markMain(ctx); });
@@ -144,65 +150,114 @@ export default function (pi: ExtensionAPI) {
   // Only while a level has a model: an unset config adds no section and no tokens.
   pi.on("before_agent_start", async (event) => {
     reload();
-    const section = formatLevelsPrompt(config.levels);
+    const section = formatLevelsPrompt(presetLevels(config.presets));
     if (section) event.systemPromptOptions.sections.model_levels = section;
   });
 
+  /** Writes a change of the presets and rereads them; false, with the reason shown, when it is refused or the file does not load. */
+  function changePresets(ctx: ExtensionContext, change: (draft: PresetsDraft) => void): boolean {
+    const notify = (message: string) => ctx.ui.notify(message, "error");
+    if (!reload()) { notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`); return false; }
+    let written = false;
+    try { editPresets(configFile(), change); written = true; } catch (error) { notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`); }
+    // A failed write shows the file's state.
+    if (!reload(undefined, true)) { notify(`pi-utils: ${loadError}`); return false; }
+    return written;
+  }
+
+  /** The command forms of the presets; undefined words are not one of them. */
+  function presetCommand([command, ...args]: string[], ctx: ExtensionContext): boolean {
+    const report = (message: string) => ctx.ui.notify(`pi-utils: ${message}`, "info");
+    if (command === "presets" && !args.length) {
+      if (!reload()) ctx.ui.notify(`pi-utils: ${loadError}`, "error");
+      else ctx.ui.notify([`Task presets (${configFile()}), borrowed from in this order:`, ...presetsSummary(config.presets, modelCooldowns()), `Set with ${USAGE}`].join("\n"), "info");
+    } else if (command === "preset" && args.length === 2 && ["use", "add", "remove"].includes(args[0]!)) {
+      const [action, name] = args as [string, string];
+      if (!changePresets(ctx, (draft) => (action === "use" ? usePreset : action === "add" ? addPreset : removePreset)(draft, name))) return true;
+      const active = config.presets.active;
+      if (action === "use") report(`${name} is the active preset`);
+      else report(`${action === "add" ? "added" : "removed"} preset ${name}; ${active ? `${active} is active` : "no preset is left"}`);
+    } else if (command === "level") {
+      // "level hard add ..." edits the active preset, "level <preset> hard add ..." the named one.
+      const named = (TASK_LEVELS as readonly string[]).includes(args[1] ?? "") ? args[0] : undefined;
+      let name: string | undefined, level: TaskLevel | undefined;
+      const changed = changePresets(ctx, (draft) => {
+        name = named ?? draft.active;
+        if (!name) throw new Error("No preset yet: /utils preset add <name>");
+        const preset = parsePresets(draft.presets, draft.active, configFile()).presets.find((item) => item.name === name);
+        if (!preset) throw new Error(`No preset named ${name}`);
+        const edit = editLevel(preset.levels, named ? args.slice(1) : args, (provider, id) => ctx.modelRegistry.find(provider, id) !== undefined, configFile());
+        setLevel(draft, name, level = edit.level, edit.entries);
+      });
+      if (changed) report(`${name} ${levelLine(config.presets.presets.find((preset) => preset.name === name)!.levels, level!)}`);
+    } else if (command === "cooldowns" && args[0] === "clear" && args.length <= 2) {
+      const model = args[1];
+      if (model && !modelCooldowns().has(model)) ctx.ui.notify(`pi-utils: ${model} is not cooling down`, "warning");
+      else if (clearModelCooldowns(model)) report(model ? `cooldown of ${model} cleared` : "all cooldowns cleared");
+      else ctx.ui.notify("pi-utils: the cooldown file cannot be written, so cooldowns stay", "error");
+    } else return false;
+    return true;
+  }
+
   pi.registerCommand("utils", {
-    description: "Turn pi-utils features on or off, and set the task difficulty levels' models",
+    description: "Turn pi-utils features on or off, and set the model presets for task difficulty levels",
     handler: async (args, ctx) => {
       const words = args.trim().split(/\s+/).filter(Boolean);
-      if (words[0] === "levels" && words.length === 1) {
-        if (!reload()) { ctx.ui.notify(`pi-utils: ${loadError}`, "error"); return; }
-        ctx.ui.notify([`Task difficulty levels (${configFile()}):`, ...levelsSummary(config.levels), `Set with ${LEVELS_USAGE}`].join("\n"), "info");
-        return;
-      }
-      if (words[0] === "level") {
-        if (!reload()) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return; }
-        try {
-          const { level, entries } = editLevel(config.levels, words.slice(1), (provider, id) => ctx.modelRegistry.find(provider, id) !== undefined, configFile());
-          writeLevel(configFile(), level, entries);
-          reload(undefined, true);
-          ctx.ui.notify(`pi-utils: ${levelsSummary(config.levels)[TASK_LEVELS.indexOf(level)]}`, "info");
-        } catch (error) { ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
-        return;
-      }
-      if (words.length) { ctx.ui.notify(`Use /utils, or ${LEVELS_USAGE}`, "warning"); return; }
+      if (words.length) { if (!presetCommand(words, ctx)) ctx.ui.notify(`Use /utils, or ${USAGE}`, "warning"); return; }
       if (ctx.mode !== "tui") { ctx.ui.notify("/utils needs interactive Pi", "warning"); return; }
       if (!reload()) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return; }
       const hint = `Saved to ${configFile()}. Set compact.model or autocomplete.model there ("provider/id") to use another model for it.`;
-      const levelsHint = `Levels can also be set with ${LEVELS_USAGE}`;
-      // An edit applies to the level as the file holds it now; a file that no longer loads is never overwritten, and a failed write shows the file's state.
-      const saveLevel = (level: TaskLevel, edit: LevelEdit) => {
-        if (!reload()) { ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); return undefined; }
-        try { writeLevel(configFile(), level, edit(config.levels[level] ?? [])); } catch (error) { ctx.ui.notify(`pi-utils: ${error instanceof Error ? error.message : String(error)}`, "error"); }
-        if (!reload(undefined, true)) { ctx.ui.notify(`pi-utils: ${loadError}`, "error"); return undefined; }
-        return config.levels[level] ?? [];
+      const commandsHint = `Presets can also be set with ${USAGE}`;
+      // Reread on each use, so the screen shows what another session wrote.
+      const presets = () => { reload(); return config.presets; };
+      const levelsOf = (name: string) => presets().presets.find((preset) => preset.name === name)?.levels ?? {};
+      // An edit applies to the level as the file holds it now.
+      const saveLevel = (name: string, level: TaskLevel, edit: LevelEdit) => {
+        let entries: ReturnType<LevelEdit> | undefined;
+        changePresets(ctx, (draft) => {
+          const current = parsePresets(draft.presets, draft.active, configFile()).presets.find((preset) => preset.name === name);
+          if (current) setLevel(draft, name, level, entries = edit(current.levels[level] ?? []));
+          else throw new Error(`No preset named ${name}`);
+        });
+        return loadError === undefined ? levelsOf(name)[level] ?? [] : undefined;
       };
       await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
         const border = new DynamicBorder((text) => theme.fg("border", text));
         // pi-tui 1.11.0's SettingsList does not forward focus to its submenu, so the open chooser is tracked here to pass focus
-        // on to its ModelPicker. Forward through the list instead once SettingsList forwards focus to its submenu.
-        let chooser: LevelChooser | undefined, focused = false;
+        // on to its name line and ModelPicker. Forward through the list instead once SettingsList forwards focus to its submenu.
+        let presetList: PresetList | undefined, focused = false;
+        const rows = () => Math.max(1, Math.min(10, (tui.terminal?.rows ?? 24) - 9));
+        const openLevels = (name: string, back: () => void) => new LevelChooser(() => `Preset ${name}: models by difficulty`, () => levelsOf(name), (level, up) => new LevelEditor(`${name} · ${level}`, levelsOf(name)[level] ?? [],
+          ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(name, level, edit), () => up(), rows(), keybindings), () => back(), keybindings);
+        const actions: PresetActions = {
+          presets,
+          cooldowns: () => modelCooldowns(),
+          add: (name) => changePresets(ctx, (draft) => addPreset(draft, name)),
+          rename: (name, next) => changePresets(ctx, (draft) => renamePreset(draft, name, next)),
+          remove: (name) => changePresets(ctx, (draft) => removePreset(draft, name)),
+          use: (name) => changePresets(ctx, (draft) => usePreset(draft, name)),
+          move: (name, by) => changePresets(ctx, (draft) => movePreset(draft, name, by)),
+          clearCooldowns: () => { if (!clearModelCooldowns()) ctx.ui.notify("pi-utils: the cooldown file cannot be written, so cooldowns stay", "error"); },
+          open: openLevels,
+        };
         const items = [
           ...FEATURES.map((feature) => ({ id: feature.id, label: feature.label, description: feature.description, currentValue: config[feature.id].enabled ? "on" : "off", values: ["off", "on"] })),
           {
-            id: LEVELS_ROW, label: "task levels", currentValue: levelsValue(config.levels),
-            description: "Models for easy, medium and hard tasks, in order of preference: delegation uses the first one available. Enter to choose a level.",
+            id: PRESETS_ROW, label: "task presets", currentValue: presetsValue(config.presets),
+            description: "Models for easy, medium and hard tasks, grouped in presets. Delegation uses the active preset and borrows from the next one while its models are out of quota. Enter to manage them.",
             submenu: (_current: string, close: (value?: string) => void) => {
-              const opened = new LevelChooser(() => config.levels, (level, back) => new LevelEditor(level, config.levels[level] ?? [],
-                ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`), (edit) => saveLevel(level, edit), () => back(), Math.max(1, Math.min(10, (tui.terminal?.rows ?? 24) - 9)), keybindings), (value) => {
-                if (chooser === opened) chooser = undefined;
+              const opened = new PresetList(actions, (value) => {
+                if (presetList === opened) presetList = undefined;
                 close(value);
-              }, keybindings);
+              }, rows(), keybindings);
               opened.focused = focused;
-              return chooser = opened;
+              return presetList = opened;
             },
           },
         ];
         const list = new SettingsList(items, items.length, getSettingsListTheme(), (id, value) => {
-          // The levels row's value only reports its submenu's saves.
-          if (id === LEVELS_ROW) { tui.requestRender(); return; }
+          // The presets row's value only reports its submenu's saves.
+          if (id === PRESETS_ROW) { tui.requestRender(); return; }
           // The file may have changed since the list opened: the toggle is applied to what it holds now.
           if (!reload()) { list.updateValue(id, value === "on" ? "off" : "on"); ctx.ui.notify(`pi-utils: fix ${configFile()} first, so changes do not overwrite it: ${loadError}`, "error"); tui.requestRender(); return; }
           const before = config;
@@ -221,12 +276,12 @@ export default function (pi: ExtensionAPI) {
           get focused() { return focused; },
           set focused(value: boolean) {
             focused = value;
-            if (chooser) chooser.focused = value;
+            if (presetList) presetList.focused = value;
           },
           handleInput: (data: string) => list.handleInput(data),
           render: (width: number) => {
             const [line] = border.render(width);
-            return [line, truncateToWidth("Pi utils", width), ...wrapTextWithAnsi(hint, width), "", ...list.render(width), "", ...wrapTextWithAnsi(levelsHint, width), line];
+            return [line, truncateToWidth("Pi utils", width), ...wrapTextWithAnsi(hint, width), "", ...list.render(width), "", ...wrapTextWithAnsi(commandsHint, width), line];
           },
           invalidate: () => list.invalidate(),
         };

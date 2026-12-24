@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ProjectedSessionEntry } from "@earendil-works/pi-coding-agent";
+import { demoteModel } from "@minhtri2710/pi-durable-shared/cooldowns";
 import { fallbackModel, formatModelFallback, isTransientModelError, onModelFallback, TASK_LEVELS, type LevelsConfig, type ModelFallback } from "@minhtri2710/pi-durable-shared/levels";
 
 /** The custom message type of a model switch note: in the session file and the model's context, not shown in the chat. */
@@ -46,8 +47,12 @@ export function registerModelFallback(pi: ExtensionAPI, getConfig: () => { enabl
     const why = clip(failed.error), fallback = { sessionId: ctx.sessionManager.getSessionId(), worker: "main session", from: spec, reason: failed.error };
     // Out of models: the run settles on its error, with the note of what was tried in the session.
     const stop = (message: string) => { ctx.ui.notify(message, "error"); return { entries: [...event.entries, noteEntry({ ...fallback, tried: [...attempted] })] }; };
-    if (switches >= MAX_FALLBACKS) return stop(`pi-utils: ${spec} failed (${why}); stopped after ${MAX_FALLBACKS} model switches`);
-    for (let next = fallbackModel(levels, ctx.modelRegistry, current, attempted); next; next = fallbackModel(levels, ctx.modelRegistry, current, attempted)) {
+    if (switches >= MAX_FALLBACKS) {
+      // No switch, but later picks still skip the model.
+      demoteModel(spec, failed.error);
+      return stop(`pi-utils: ${spec} failed (${why}); stopped after ${MAX_FALLBACKS} model switches`);
+    }
+    for (let next = fallbackModel(levels, ctx.modelRegistry, current, attempted, failed.error); next; next = fallbackModel(levels, ctx.modelRegistry, current, attempted, failed.error)) {
       attempted.push(next.spec);
       const model = ctx.modelRegistry.find(next.provider, next.modelId);
       if (!model || !(await pi.setModel(model).catch(() => false))) continue;

@@ -2,11 +2,10 @@
 
 pi-utils adds small fixes to Pi for long sessions: it switches models when yours fails, shows the model more of a command's output, and can shrink a long conversation before it gets expensive. One screen turns each on or off.
 
-![The /utils screen: six features with on or off beside each, and a row for task levels](docs/images/utils.png)
-
 ## What you can do with it
 
 - **Keep going when a model fails.** If your model is rate limited, out of quota or overloaded, Pi moves to the next model on your list and runs the step again.
+- **Switch providers when one runs out.** Keep a preset of models per provider. When the active preset's quota ends, work is borrowed from the next one, and returns when the quota is back.
 - **Show the model the start of long output.** Pi normally keeps only the end of a long command's output. pi-utils keeps the start too, where the first error often is.
 - **Show the model what it changed.** After an edit, the model sees the changed lines, not just "done".
 - **Summarize while you are away.** Pi can shrink a large, idle conversation to a summary while the provider's prompt cache is still warm. The *prompt cache* is the provider's short-term memory of your conversation, which makes repeat requests cheaper.
@@ -25,9 +24,13 @@ Restart Pi, then type `/utils`. Use the arrow keys to move and `enter` to change
 
 ## Set up model switching
 
-Model switching does nothing until you list your models. In `/utils`, open **task levels**, choose a level and press `a` to add a model. Add at least two to the same level, including the one you work with.
+Model switching does nothing until you list your models in a *preset*: a named set of models for easy, medium and hard tasks.
 
-![The list for the hard level: two models in order, with the keys to add, remove, move and change thinking](docs/images/levels.png)
+1. In `/utils`, open **task presets**, press `a` and type a name, for example `claude`.
+2. Press `enter`, choose a level and press `a` to add a model. Include the one you work with, and add a second one.
+3. To have somewhere to go when a provider's quota ends, add a second preset with another provider's models.
+
+The preset marked `●` is used first; `space` makes another one active. When all its models of a level are out of quota, the same level of the next preset is used, until the quota is back.
 
 ## What is on at the start
 
@@ -49,4 +52,4 @@ Model switching does nothing until you list your models. In `/utils`, open **tas
 - **A model switch stays.** You keep the new model until you change it back. A notice tells you which model replaced which, and why.
 - **Scripts cannot save a cut-off file.** When a file is too long to read in one go, a code mode script's read fails instead of passing off the first part as the whole. This is always on.
 
-Settings, exact rules and task levels are in the [reference](docs/reference.md).
+Settings, exact rules, presets and task levels are in the [reference](docs/reference.md).

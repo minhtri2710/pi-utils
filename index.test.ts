@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, getKeybindings, KeybindingsManager, stripTerminalSequences, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
-import { modelLoad, readLevels, resetModelLoad } from "@minhtri2710/pi-durable-shared/levels";
+import { CURSOR_MARKER, getKeybindings, KeybindingsManager, stripTerminalSequences, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
+import { clearModelCooldowns, demoteModel, modelCooldowns } from "@minhtri2710/pi-durable-shared/cooldowns";
+import { modelLoad, readLevels, resetModelLoad, resolveLevel } from "@minhtri2710/pi-durable-shared/levels";
 import { workerExtensions } from "@minhtri2710/pi-durable-shared/worker-extensions";
-import { FEATURES } from "./config.ts";
+import { FEATURES, readConfig } from "./config.ts";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import utils from "./index.ts";
 
@@ -29,72 +34,186 @@ test("after a reload the worker extensions are withdrawn unless a next instance 
   assert.deepEqual(ours(), [], "no instance followed the reload: the extensions are withdrawn");
 });
 
-test("levels: /utils level edits only levels in pi-utils.json, and the prompt gets a section only while a level is set", async (t) => {
-  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const dir = mkdtempSync(join(tmpdir(), "pi-utils-levels-"));
+/** pi-utils loaded over an agent directory of its own, with its commands, notes, prompt section and /utils screen. */
+function loaded(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "pi-utils-presets-"));
   const prior = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
-  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; rmSync(dir, { recursive: true, force: true }); });
-  const handlers: Record<string, Function[]> = {}, commands: Record<string, any> = {};
+  const handlers: Record<string, Function[]> = {}, commands: Record<string, any> = {}, notes: string[] = [];
   utils({ on: (name: string, fn: Function) => { (handlers[name] ??= []).push(fn); }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerTool: () => {} } as never);
-  const notes: string[] = [];
-  const ctx = { mode: "tui", ui: { notify: (message: string) => notes.push(message) }, modelRegistry: { find: (provider: string, id: string) => provider === "a" ? { provider, id } : undefined } };
-  const run = (args: string) => commands.utils.handler(args, ctx);
-  const section = async () => { const event = { systemPromptOptions: { sections: {} as Record<string, string>, toolGuidelines: {} } }; for (const fn of handlers.before_agent_start ?? []) await fn(event, ctx); return event.systemPromptOptions.sections.model_levels; };
+  t.after(async () => {
+    for (const fn of handlers.session_shutdown ?? []) await fn({ type: "session_shutdown", reason: "quit" });
+    if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior;
+    rmSync(dir, { recursive: true, force: true });
+  });
   const file = join(dir, "pi-utils.json");
+  let view: { focused: boolean; handleInput(data: string): void; render(width: number): string[] } | undefined;
+  const registry = {
+    find: (provider: string, id: string) => provider === "a" || provider === "c" ? { provider, id } : undefined, hasConfiguredAuth: () => true,
+    getAvailable: () => [{ provider: "a", id: "big" }, { provider: "a", id: "small" }, { provider: "c", id: "opus" }],
+  };
+  const ctx = {
+    mode: "tui",
+    ui: { notify: (message: string) => notes.push(message), custom: async (factory: Function) => { view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, getKeybindings(), () => {}); } },
+    modelRegistry: registry,
+  };
+  const run = (args: string) => commands.utils.handler(args, ctx) as Promise<void>;
+  const section = async () => {
+    const event = { systemPromptOptions: { sections: {} as Record<string, string>, toolGuidelines: {} } };
+    for (const fn of handlers.before_agent_start ?? []) await fn(event, ctx);
+    return event.systemPromptOptions.sections.model_levels;
+  };
   const onDisk = () => JSON.parse(readFileSync(file, "utf8"));
+  const write = (value: unknown) => writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
+  const open = async () => { initTheme(); await run(""); view!.focused = true; return view!; };
+  return { dir, file, notes, run, section, onDisk, write, open, registry: registry as never };
+}
 
-  assert.equal(await section(), undefined, "no levels, no section");
-  writeFileSync(file, JSON.stringify({ compact: { enabled: true, note: "kept" } }));
-  await run("level hard add a/big high");
-  await run("level hard add a/small");
-  await run("level hard add a/big xhigh");
-  assert.deepEqual(onDisk(), { compact: { enabled: true, note: "kept" }, levels: { hard: [{ model: "a/big", thinking: "xhigh" }, { model: "a/small" }] } }, "re-adding keeps the order and updates thinking");
-  assert.match((await section())!, /^- hard: a\/big \(xhigh\), a\/small$/m);
-  assert.match((await section())!, /least busy available model[\s\S]*\nPick the lowest level that fits: easy/);
-  for (const bad of ["level hard add b/unknown", "level hard add a/x huge", "level extreme add a/x", "level hard remove a/none", "level hard"]) {
-    const count = notes.length;
-    await run(bad);
-    assert.equal(notes.length, count + 1, bad);
+const preset = (name: string, levels: object) => ({ name, levels });
+const TWO = { presets: [preset("gpt", { easy: [{ model: "a/small" }], hard: [{ model: "a/big" }] }), preset("claude", { hard: [{ model: "c/opus", thinking: "high" }] })], activePreset: "gpt" };
+
+test("commands create, list, switch, edit and remove presets, keeping keys they do not know", async (t) => {
+  const h = loaded(t);
+  await h.run("presets");
+  assert.match(h.notes.at(-1)!, /No presets yet: \/utils preset add <name>/);
+  await h.run("level hard add a/big");
+  assert.match(h.notes.at(-1)!, /No preset yet/);
+  assert.equal(await h.section(), undefined, "no presets, no section");
+
+  h.write({ compact: { enabled: true, note: "kept" }, mine: 1 });
+  await h.run("preset add gpt");
+  assert.equal(h.notes.at(-1), "pi-utils: added preset gpt; gpt is active");
+  await h.run("preset add claude");
+  await h.run("level hard add a/big high");
+  assert.equal(h.notes.at(-1), "pi-utils: gpt hard: a/big (high)");
+  await h.run("level claude hard add c/opus");
+  assert.deepEqual(h.onDisk(), { compact: { enabled: true, note: "kept" }, mine: 1, presets: [preset("gpt", { hard: [{ model: "a/big", thinking: "high" }] }), preset("claude", { hard: [{ model: "c/opus" }] })], activePreset: "gpt" });
+  assert.match((await h.section())!, /^- hard: a\/big \(high\)\n.*borrows/m);
+  await h.run("preset use claude");
+  assert.equal(h.notes.at(-1), "pi-utils: claude is the active preset");
+  assert.match((await h.section())!, /^- hard: c\/opus\n.*borrows/m);
+  demoteModel("a/big", "429 reset after 2h");
+  await h.run("presets");
+  assert.match(h.notes.at(-1)!, /  gpt\n    easy: not set\n    medium: not set\n    hard: a\/big \(high\)\n\* claude \(active\)\n[\s\S]*\nCooling down, skipped until:\n  \d{4}-\d\d-\d\d \d\d:\d\d a\/big\n/);
+
+  const before = h.onDisk();
+  for (const bad of ["preset add gpt", "preset use none", "preset remove none", "level none hard add a/big", "level hard add b/unknown", "level hard add a/x huge", "level extreme add a/x", "level hard remove a/none", "level hard", "preset add", "levels"]) {
+    const count = h.notes.length;
+    await h.run(bad);
+    assert.equal(h.notes.length, count + 1, bad);
+    assert.deepEqual(h.onDisk(), before, bad);
   }
-  assert.equal(onDisk().levels.hard.length, 2, "a refused command writes nothing");
-  await run("levels");
-  assert.match(notes.at(-1)!, /easy: not set\nmedium: not set\nhard: a\/big \(xhigh\), a\/small/);
-  await run("level hard remove a/big");
-  assert.deepEqual(onDisk().levels, { hard: [{ model: "a/small" }] });
-  await run("level hard clear");
-  assert.deepEqual(onDisk(), { compact: { enabled: true, note: "kept" } }, "the last level cleared removes levels");
-  assert.equal(await section(), undefined);
-  writeFileSync(file, JSON.stringify({ levels: { hard: "a/x" } }));
-  await run("level hard add a/big");
-  assert.match(notes.at(-1)!, /fix .* first/);
-  assert.deepEqual(onDisk(), { levels: { hard: "a/x" } }, "a malformed file is never overwritten");
-  writeFileSync(file, JSON.stringify({ levels: { hard: [{ model: "a/big", thinking: "xhigh", max: 2 }, { model: "a/small" }] } }));
-  await run("level hard add a/big high");
-  assert.deepEqual(onDisk().levels.hard[0], { model: "a/big", thinking: "high", max: 2 }, "re-adding a capped model keeps its max");
-  await run("levels");
-  assert.match(notes.at(-1)!, /hard: a\/big \(high, max 2\), a\/small/);
+  await h.run("cooldowns clear a/other");
+  assert.match(h.notes.at(-1)!, /a\/other is not cooling down/);
+  demoteModel("c/opus");
+  await h.run("cooldowns clear a/big");
+  assert.deepEqual([...modelCooldowns().keys()], ["c/opus"]);
+  await h.run("cooldowns clear");
+  assert.equal(modelCooldowns().size, 0);
+
+  await h.run("preset remove claude");
+  assert.equal(h.notes.at(-1), "pi-utils: removed preset claude; gpt is active", "removing the active preset moves to the next, wrapping round");
+  await h.run("level gpt hard clear");
+  assert.deepEqual(h.onDisk().presets, [{ name: "gpt" }]);
+  await h.run("preset remove gpt");
+  assert.equal(h.notes.at(-1), "pi-utils: removed preset gpt; no preset is left");
+  assert.deepEqual(h.onDisk(), { compact: { enabled: true, note: "kept" }, mine: 1 });
+
+  h.write({ presets: [{ name: "gpt", note: "kept", levels: { hard: [{ model: "a/big", thinking: "xhigh", max: 2 }] } }], activePreset: "gpt" });
+  await h.run("level gpt hard add a/big high");
+  assert.deepEqual(h.onDisk().presets, [{ name: "gpt", note: "kept", levels: { hard: [{ model: "a/big", thinking: "high", max: 2 }] } }], "re-adding keeps max, and a preset's unknown keys stay");
 });
 
-test("levels: while pi-utils is loaded readLevels() is its levels, follows /utils level edits, and is empty after a shutdown that is no reload", async (t) => {
-  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const dir = mkdtempSync(join(tmpdir(), "pi-utils-provider-"));
-  const prior = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = dir;
-  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; rmSync(dir, { recursive: true, force: true }); });
-  writeFileSync(join(dir, "pi-utils.json"), JSON.stringify({ levels: { easy: [{ model: "a/small" }] } }));
-  const handlers: Record<string, Function> = {}, commands: Record<string, any> = {};
-  utils({ on: (name: string, fn: Function) => { handlers[name] = fn; }, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerTool: () => {} } as never);
-  const ctx = { mode: "tui", ui: { notify: () => {} }, modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) } };
-  assert.deepEqual(readLevels(), { easy: [{ model: "a/small" }] });
-  await commands.utils.handler("level hard add a/big high", ctx);
-  assert.deepEqual(readLevels(), { easy: [{ model: "a/small" }], hard: [{ model: "a/big", thinking: "high" }] });
-  await handlers.session_shutdown!({ type: "session_shutdown", reason: "quit" });
-  assert.deepEqual(readLevels(), {}, "pi-utils is gone, so no extension sees levels");
+test("a bad presets config is named by file and field and never overwritten", async (t) => {
+  const h = loaded(t);
+  for (const [value, message] of [
+    [{ presets: [{ name: "a" }, { name: "a" }], activePreset: "a" }, /presets\[1\]\.name in .*pi-utils\.json repeats "a"/],
+    [{ presets: [{ name: "" }], activePreset: "" }, /presets\[0\]\.name in .*pi-utils\.json must be a non-empty name/],
+    [{ presets: [{ name: "a" }], activePreset: "b" }, /activePreset in .*pi-utils\.json must be the name of one of its presets/],
+    [{ presets: [{ name: "a", levels: { hard: "a/x" } }], activePreset: "a" }, /presets\[0\]\.levels\.hard in .*pi-utils\.json must be an array/],
+  ] as const) {
+    h.write(value);
+    assert.throws(() => readConfig(h.file), message);
+    for (const command of ["preset add b", "preset use a", "level a hard add a/big"]) {
+      await h.run(command);
+      assert.match(h.notes.at(-1)!, /fix .* first/);
+      assert.match(h.notes.at(-1)!, message);
+    }
+    assert.deepEqual(h.onDisk(), value);
+  }
+});
+
+test("readLevels() is the loaded presets, active first, follows a write by another process without a reload, and is empty after shutdown", async (t) => {
+  const h = loaded(t);
+  h.write(TWO);
+  assert.deepEqual(readLevels().hard, [{ model: "a/big", preset: 0 }, { model: "c/opus", thinking: "high", preset: 1 }]);
+  assert.equal(resolveLevel(h.registry, "hard", readLevels(), { reserve: false })?.spec, "a/big");
+  execFileSync(process.execPath, ["-e", "require('node:fs').writeFileSync(process.argv[1], process.argv[2])", h.file, JSON.stringify({ ...TWO, activePreset: "claude" })]);
+  assert.equal(resolveLevel(h.registry, "hard", readLevels(), { reserve: false })?.spec, "c/opus");
+  resetModelLoad();
+});
+
+test("the /utils preset screen creates, switches, edits, reorders, renames, removes and clears cooldowns by keys", async (t) => {
+  const h = loaded(t);
+  h.write({ compact: { enabled: true, note: "kept" } });
+  const view = await h.open();
+  const keys = (...data: string[]) => { for (const item of data) view.handleInput(item); };
+  const text = (width = 80) => stripTerminalSequences(view.render(width).join("\n")).replaceAll(CURSOR_MARKER, "");
+  const [down, enter, escape, shiftUp, backspace] = ["\x1b[B", "\r", "\x1b", "\x1b[1;2A", "\x7f"];
+  const names = () => h.onDisk().presets?.map((item: { name: string }) => item.name);
+
+  keys(...FEATURES.map(() => down));
+  assert.match(text(), /task presets\s+not set/);
+  keys(enter);
+  assert.match(text(), /No presets yet: press a to add one/);
+  keys("a");
+  assert.ok(view.render(80).join("\n").includes(CURSOR_MARKER), "focus reaches the name line through the list's submenu");
+  keys(..."gpt", enter, "a", ..."gpt", enter);
+  assert.match(h.notes.at(-1)!, /A preset named gpt already exists/);
+  assert.match(text(), /New preset/, "a refused name stays to be corrected");
+  keys(..."2", enter);
+  assert.deepEqual([names(), h.onDisk().activePreset], [["gpt", "gpt2"], "gpt"], "the first preset is the active one");
+
+  keys("r", backspace, backspace, backspace, backspace, ..."claude", enter);
+  keys(" ");
+  assert.deepEqual([names(), h.onDisk().activePreset], [["gpt", "claude"], "claude"]);
+  assert.match(text(), /● claude/);
+  keys(shiftUp);
+  assert.deepEqual(names(), ["claude", "gpt"]);
+
+  keys(enter);
+  assert.match(text(), /Preset claude: models by difficulty/);
+  keys(enter, "a");
+  assert.ok(view.render(80).join("\n").includes(CURSOR_MARKER), "focus reaches the picker's search line");
+  keys(..."opus", enter, "a", ..."small", enter, shiftUp, "t", "t", "t");
+  assert.match(text(), /claude · easy: models in order of preference/);
+  assert.deepEqual(h.onDisk().presets[0], preset("claude", { easy: [{ model: "a/small", thinking: "low" }, { model: "c/opus" }] }));
+  keys("d", "d");
+  assert.deepEqual(h.onDisk().presets[0], { name: "claude" });
+  keys("a", ..."opus", enter, escape);
+  assert.match(text(), /easy: c\/opus/);
+  keys(escape);
+  assert.match(text(), /● claude\s+easy 1/);
+
+  demoteModel("c/opus", "reset after 2h");
+  assert.match(text(), /Cooling down, skipped until:\s+\d{4}-\d\d-\d\d \d\d:\d\d c\/opus[\s\S]*c clear cooldowns/);
+  for (const width of [24, 40, 80]) {
+    for (const line of view.render(width)) assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
+    for (const key of ["enter levels", "space use", "a add", "r rename", "d/delete remove", "shift+up/shift+down", "c clear cooldowns", "ctrl+c back"]) assert.match(text(width).replace(/\s+/g, " "), new RegExp(key.replaceAll("+", "\\+")), `${width}: ${key}`);
+  }
+  keys("c");
+  assert.equal(modelCooldowns().size, 0);
+  keys("d");
+  assert.deepEqual([names(), h.onDisk().activePreset], [["gpt"], "gpt"]);
+
+  h.write("{bad");
+  keys("d", "a", "x", enter);
+  assert.equal(readFileSync(h.file, "utf8"), "{bad", "a malformed file is never overwritten");
+  assert.match(h.notes.at(-1)!, /fix .* first/);
+  h.write({ compact: { enabled: true, note: "kept" }, ...TWO });
+  keys(escape, escape);
+  assert.match(text(), /task presets\s+gpt \+1/, "the row names the active preset");
+  clearModelCooldowns();
 });
 
 test("the session's own run counts as load on its model while it runs, follows a model change, and ends with the run or a shutdown", async (t) => {
@@ -132,65 +251,6 @@ test("the session's own run counts as load on its model while it runs, follows a
   assert.deepEqual(load(), {}, "session_start clears the previous session's load");
 });
 
-test("levels: the /utils level editor saves each change to levels.<level> only, and never overwrites a malformed file", async (t) => {
-  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const dir = mkdtempSync(join(tmpdir(), "pi-utils-editor-"));
-  const prior = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = dir;
-  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; rmSync(dir, { recursive: true, force: true }); });
-  initTheme();
-  const file = join(dir, "pi-utils.json");
-  const onDisk = () => JSON.parse(readFileSync(file, "utf8"));
-  const kept = { compact: { enabled: true, note: "kept" }, levels: { hard: [{ model: "a/old" }] } };
-  writeFileSync(file, JSON.stringify(kept));
-  const commands: Record<string, any> = {};
-  utils({ on: () => {}, registerCommand: (name: string, command: unknown) => { commands[name] = command; }, registerTool: () => {} } as never);
-  const notes: string[] = [];
-  let view: { focused: boolean; handleInput(data: string): void; render(width: number): string[] } | undefined;
-  let customOptions: { blocked?: { kind: string; message: string } } | undefined;
-  const ctx = {
-    mode: "tui", ui: { notify: (message: string) => notes.push(message), custom: async (factory: Function, options?: { blocked?: { kind: string; message: string } }) => { customOptions = options; view = factory({ requestRender: () => {} }, { fg: (_color: string, text: string) => text }, getKeybindings(), () => {}); } },
-    modelRegistry: { getAvailable: () => [{ provider: "a", id: "big" }, { provider: "a", id: "small" }] },
-  };
-  await commands.utils.handler("", ctx);
-  assert.deepEqual(customOptions?.blocked, { kind: "question", message: "Configure pi-utils" });
-  const keys = (...data: string[]) => { for (const item of data) view!.handleInput(item); };
-  const [down, enter, escape, shiftUp] = ["\x1b[B", "\r", "\x1b", "\x1b[1;2A"];
-  const easy = () => onDisk().levels?.easy;
-
-  view!.focused = true;
-  keys(...FEATURES.map(() => down), enter, enter);
-  keys("a");
-  assert.ok(view!.render(80).join("\n").includes(CURSOR_MARKER), "focus reaches the picker's search line through the list's submenu");
-  keys("small", enter);
-  keys("a", enter);
-  assert.deepEqual(easy(), [{ model: "a/small" }, { model: "a/big" }], "the picker leaves out a/small, so the next pick is a/big");
-  keys(shiftUp);
-  assert.deepEqual(easy(), [{ model: "a/big" }, { model: "a/small" }]);
-  keys("t", "t", "t");
-  assert.deepEqual(easy(), [{ model: "a/big", thinking: "low" }, { model: "a/small" }]);
-  assert.deepEqual({ ...onDisk(), levels: { hard: onDisk().levels.hard } }, kept, "other keys and levels are kept");
-  writeFileSync(file, JSON.stringify({ ...kept, levels: { ...kept.levels, easy: [{ model: "a/big", thinking: "low", max: 3 }, { model: "a/small" }] } }));
-  keys("t");
-  assert.deepEqual(easy(), [{ model: "a/big", thinking: "medium", max: 3 }, { model: "a/small" }], "cycling thinking keeps the entry's max");
-  assert.match(stripTerminalSequences(view!.render(80).join("\n")), /a\/big \(medium, max 3\)/);
-  writeFileSync(file, "{bad");
-  keys("d");
-  assert.equal(readFileSync(file, "utf8"), "{bad", "a malformed file is never overwritten");
-  assert.match(notes.at(-1)!, /fix .* first/);
-  writeFileSync(file, JSON.stringify({ ...kept, levels: { ...kept.levels, easy: [{ model: "a/big", thinking: "low" }, { model: "a/small" }] } }));
-  keys("d");
-  assert.deepEqual(easy(), [{ model: "a/small" }]);
-  keys("d");
-  assert.deepEqual(onDisk(), kept, "removing the last model deletes the level");
-  keys(escape);
-  assert.match(stripTerminalSequences(view!.render(80).join("\n")), /easy: not set\s*\n\s*medium: not set\s*\n\s*hard: a\/old/, "the chooser shows the saved levels");
-  keys(escape);
-  assert.match(stripTerminalSequences(view!.render(80).join("\n")), /task levels\s+hard 1/, "the row summarizes the saved levels");
-});
-
 test("LevelEditor scrolls long model lists to stay within its viewport", async () => {
   initTheme();
   const { LevelEditor } = await import("./level-editor.ts");
@@ -222,6 +282,7 @@ test("LevelChooser and LevelEditor honor injected keybindings instead of global 
   let closedWith: string | undefined;
   let editorClosed = false;
   const chooser = new LevelChooser(
+    () => "Levels",
     () => ({ easy: [{ model: "a/1" }, { model: "a/2" }] }),
     (level, close) => new LevelEditor(level, [{ model: "a/1" }, { model: "a/2" }], ["a/1", "a/2"], () => undefined, () => { editorClosed = true; close(); }, 10, customKb),
     (value) => { closedWith = value; },
@@ -273,14 +334,14 @@ test("reload caches pi-utils.json by (mtimeMs, size, ino), handles ENOENT cleanl
   assert.equal(parses, 0);
 
   // Create file: parses once, then hits cache on repeated hot hook calls.
-  writeFileSync(file, JSON.stringify({ levels: { easy: [{ model: "a/small" }] } }));
+  writeFileSync(file, JSON.stringify({ presets: [{ name: "p", levels: { easy: [{ model: "a/small" }] } }], activePreset: "p" }));
   assert.match((await section())!, /easy: a\/small/);
   assert.equal(parses, 1);
   for (let i = 0; i < 5; i++) assert.match((await section())!, /easy: a\/small/);
   assert.equal(parses, 1, "unchanged file is not re-parsed on repeated hooks");
 
   // Edit file: picks up changes immediately on next hook call (single parse).
-  writeFileSync(file, JSON.stringify({ levels: { hard: [{ model: "a/big-model", thinking: "high" }] } }));
+  writeFileSync(file, JSON.stringify({ presets: [{ name: "p", levels: { hard: [{ model: "a/big-model", thinking: "high" }] } }], activePreset: "p" }));
   assert.match((await section())!, /hard: a\/big-model \(high\)/);
   assert.equal(parses, 2);
   assert.match((await section())!, /hard: a\/big-model \(high\)/);

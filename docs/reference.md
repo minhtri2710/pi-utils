@@ -4,7 +4,7 @@ For people who already use pi-utils and want the details. New here? Start with t
 
 - [Commands](#commands)
 - [Settings file](#settings-file)
-- [Task levels](#task-levels)
+- [Task levels and presets](#task-levels-and-presets)
 - [Model fallback](#model-fallback)
 - [Bash output](#bash-output)
 - [Edit diff](#edit-diff)
@@ -20,16 +20,21 @@ For people who already use pi-utils and want the details. New here? Start with t
 | Command | Effect |
 | --- | --- |
 | `/utils` | Opens the settings screen (interactive Pi only) |
-| `/utils levels` | Shows the models of each level |
-| `/utils level <easy\|medium\|hard> add <provider/id> [thinking]` | Adds a model Pi knows to the end of a level |
+| `/utils presets` | Lists the presets, their levels and the models cooling down |
+| `/utils preset add <name>` | Adds an empty preset to the end; the first one becomes active |
+| `/utils preset use <name>` | Makes a preset the active one |
+| `/utils preset remove <name>` | Removes a preset. If it was the active one, the next in the list becomes active, the first after the last |
+| `/utils level <easy\|medium\|hard> add <provider/id> [thinking]` | Adds a model Pi knows to the end of a level of the active preset |
 | `/utils level <level> remove <provider/id>` | Removes it |
 | `/utils level <level> clear` | Empties the level |
+| `/utils level <preset> <level> ...` | The same three on a preset you name |
+| `/utils cooldowns clear [provider/id]` | Ends one model's cooldown, or all of them |
 
-Adding a model that is already in the level changes its thinking level and keeps its place.
+Adding a model that is already in the level changes its thinking level and keeps its place. Everything but `/utils` alone also works without the interactive screen.
 
 ## Settings file
 
-`/utils` saves to `pi-utils.json` in Pi's agent folder, usually `~/.pi/agent`. These are the features with their starting values, plus an example level:
+`/utils` saves to `pi-utils.json` in Pi's agent folder, usually `~/.pi/agent`. These are the features with their starting values, plus two example presets:
 
 ```json
 {
@@ -40,30 +45,70 @@ Adding a model that is already in the level changes its thinking level and keeps
   "bashOutput": { "enabled": true },
   "editDiff": { "enabled": true },
   "autocomplete": { "enabled": false },
-  "levels": {
-    "hard": [{ "model": "provider/id", "thinking": "high", "max": 2 }, { "model": "provider/other" }]
-  }
+  "presets": [
+    {
+      "name": "gpt",
+      "levels": {
+        "easy": [{ "model": "openai-codex/small" }],
+        "hard": [{ "model": "openai-codex/large", "thinking": "high", "max": 2 }]
+      }
+    },
+    {
+      "name": "claude",
+      "levels": {
+        "easy": [{ "model": "anthropic/small" }],
+        "hard": [{ "model": "anthropic/large" }]
+      }
+    }
+  ],
+  "activePreset": "gpt"
 }
 ```
 
 `compact.model` and `autocomplete.model` (`"provider/id"`) are optional. If the file is malformed, Pi reports it, pi-utils uses the starting values, and `/utils` does not overwrite the file until you fix it.
 
-## Task levels
+## Task levels and presets
 
-A *level* is a list of models for one difficulty: `easy`, `medium` or `hard`. No level has a model at first.
+A *level* is a list of models for one difficulty: `easy`, `medium` or `hard`. A *preset* is a named set of the three levels, for example one for the models of each provider you pay. The presets are kept in an order, and one of them is the *active* one. There is no preset at first.
 
-While any level has one, the model is told the lists. pi-orchestrator, pi-teamwork, pi-swarm and pi-workflow accept a level for the work they hand out. A model you name directly wins over a level. They see your levels only while pi-utils is loaded. If no model of the level is usable, they use their own default.
+Borrow and return, in plain words:
+
+- Work goes to the active preset's models.
+- When every model of a level there is out of quota (or you are not signed in to it), the same level of the next preset is used, then the one after it, wrapping round to the top of the list.
+- When the quota is back, new work returns to the active preset.
+- A busy model, or one at its `max`, never causes borrowing.
+- When every model of the level is out of quota, the one that is back soonest is tried, so work is never refused for this.
+
+A model that failed with a temporary error is *cooling down*: it is skipped until the reset time the error states, or for 30 minutes when the error states none. All your Pi sessions share this, also after a restart. If you bought more quota, clear it with `/utils cooldowns clear` or `c` on the preset screen.
+
+While any level has a model, the model is told each level's models in the active preset. pi-orchestrator, pi-teamwork, pi-swarm and pi-workflow accept a level for the work they hand out. A model you name directly wins over a level. They see your levels only while pi-utils is loaded. If no model of the level is usable, they use their own default.
 
 A level picks among models you are signed in to:
 
-1. Models that recently failed come last, for 30 minutes.
-2. Models that reached their `max` come after those below it.
-3. Among the rest, the least busy one wins.
-4. A tie goes to the one listed first.
+1. Models that are not cooling down, before those that are.
+2. The active preset, then the following presets.
+3. Models below their `max`, before those that reached it.
+4. Among the rest, the least busy one wins.
+5. A tie goes to the one listed first.
 
-`max` is how many conversations may run on a model before others are preferred. It never blocks a pick. Set it in the settings file.
+`max` is how many conversations may run on a model before others of the same preset are preferred. It never blocks a pick. Set it in the settings file.
 
-On the settings screen, inside a level:
+A change of preset or level takes effect at the next pick in every open Pi session, without a reload.
+
+On the settings screen, open **task presets**. In the list of presets:
+
+| Key | Effect |
+| --- | --- |
+| `enter` | Edit the preset's levels |
+| `space` | Make it the active preset |
+| `a` | Add a preset; type its name (no spaces) |
+| `r` | Rename it |
+| `d` or `delete` | Remove it |
+| `shift+up`, `shift+down` | Move it in the borrowing order |
+| `c` | Clear all cooldowns |
+| `escape` | Go back |
+
+Inside a level:
 
 | Key | Effect |
 | --- | --- |
@@ -79,7 +124,9 @@ Each change is saved at once. A model that is no longer available is marked `(no
 
 It acts when a run in your session ends on a temporary model error after Pi's own retries: a rate limit, quota or usage limit, overload, server error or lost connection. It does not act when you press Escape, or on a sign-in or bad request error.
 
-- The current model must be in a level. The next model comes from the levels that list it.
+- The current model must be in a level of some preset. The next model comes from the same level, the active preset first.
+- The session stays on the model it moved to until you change it. Only new delegated work returns to the active preset when its quota is back.
+- The failed model is cooled down, so other sessions and delegated work skip it too.
 - The new model uses its thinking level from the list, if it has one.
 - The failed answer is taken out of what the model reads. It stays in the transcript.
 - A hidden note in the session tells the model what happened.
@@ -103,7 +150,7 @@ After a successful edit, the changed lines with line numbers are added to the mo
 When you pause while typing a message, a model suggests how it goes on, in dim text after the cursor. `tab` takes the suggestion. Typing the same words keeps the rest of it; typing anything else hides it. A suggestion is never sent unless you take it.
 
 - **What is sent.** Each pause of 0.4 seconds sends the message you are typing (its last 2,000 characters) and the last 6 things you and the model said (1,200 characters of each) to the model's provider. Tool calls and their results are left out. Leave it off if you type things that must not leave your machine before you press enter.
-- **Which model.** `autocomplete.model`, else a usable model of the `easy` level, else your session's model. Choose a small, fast one: a suggestion that takes longer than 10 seconds is dropped.
+- **Which model.** `autocomplete.model`, else a usable model of the `easy` level, else your session's model. An `easy` model that fails with a temporary error is cooled down, so the next suggestion uses another. Choose a small, fast one: a suggestion that takes longer than 10 seconds is dropped.
 - **When it stays quiet.** For slash commands and `!` shell lines, for messages under 3 characters, after deleting, with the cursor inside the text, and while Pi's own completion list is open.
 - **Cost.** Each pause is one small request. What they cost is added to the session's total when you send a message.
 - **Errors.** The first failure is shown once. After a failure nothing is asked for a minute.
