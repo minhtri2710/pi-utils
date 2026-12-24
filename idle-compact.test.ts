@@ -34,6 +34,11 @@ function retention(t: test.TestContext, value: "long" | undefined) {
   t.after(() => { if (prior === undefined) delete process.env.PI_CACHE_RETENTION; else process.env.PI_CACHE_RETENTION = prior; });
 }
 
+/** Advances the mocked clock in steps: within one tick every callback sees the time at its end, so a timer armed on the way would read a wrong age. */
+function advance(t: test.TestContext, ms: number) {
+  for (let left = ms; left > 0; left -= 1000) t.mock.timers.tick(Math.min(left, 1000));
+}
+
 function setup(promptCache: { short?: number; long?: number } | undefined) {
   const handlers: Record<string, Function> = {}, notes: string[] = [];
   let compactions = 0, idle = true, usedAt = Date.now(), failWith: Error | undefined;
@@ -59,25 +64,37 @@ test("the timer compacts 90% of the TTL after the run settled, a warm refresh mo
   long.handlers.agent_settled!({}, long.ctx);
   t.mock.timers.tick(3_000_000);
   long.refreshed();
-  t.mock.timers.tick(3_239_999);
+  advance(t, 3_240_999);
   assert.equal(long.compactions(), 0, "the refresh re-armed the timer");
   t.mock.timers.tick(1);
   assert.equal(long.compactions(), 1);
   assert.deepEqual(long.notes, ["info: Compacted while idle, before the prompt cache expired"]);
 });
 
-test("a refresh that is only decided, or whose response does not complete, does not move the timer", (t) => {
+test("a warm decision holds a timer about to fire until its refresh completes, at most for half of the remaining lifetime", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   retention(t, "long");
-  const s = setup({ long: 3600 });
-  s.handlers.agent_settled!({}, s.ctx);
-  t.mock.timers.tick(3_000_000);
-  s.handlers.cache_warming_decision?.({ action: "warm" }, s.ctx);
-  s.handlers.after_provider_response?.({ status: 200 }, s.ctx);
-  t.mock.timers.tick(239_999);
-  assert.equal(s.compactions(), 0);
-  t.mock.timers.tick(1);
-  assert.equal(s.compactions(), 1);
+  /** Decides `action` when the cache is `age` ms old; the timer is due at 3,240,000 and the cache expires at 3,600,000. */
+  const decided = (action: string, age: number) => {
+    const s = setup({ long: 3600 });
+    s.handlers.agent_settled!({}, s.ctx);
+    t.mock.timers.tick(age);
+    s.handlers.cache_warming_decision!({ action }, s.ctx);
+    return s;
+  };
+  const firesAfter = (s: ReturnType<typeof setup>, ms: number, name: string) => {
+    advance(t, ms - 1);
+    assert.equal(s.compactions(), 0, name);
+    t.mock.timers.tick(1);
+    assert.equal(s.compactions(), 1, name);
+  };
+  firesAfter(decided("warm", 3_239_000), 180_500, "skipped or failed: half of the remaining 361 seconds");
+  firesAfter(decided("stop", 3_239_000), 1000, "no refresh follows");
+  firesAfter(decided("warm", 1_000_000), 2_240_000, "an early decision never makes it fire sooner");
+  const completed = decided("warm", 3_239_000);
+  t.mock.timers.tick(30_000);
+  completed.refreshed();
+  firesAfter(completed, 3_241_000, "completed: counted from the refresh");
 });
 
 test("a new run, a model change or a shutdown cancels the timer; a busy Pi compacts nothing and a failure is not retried", (t) => {

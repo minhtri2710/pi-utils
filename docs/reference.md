@@ -159,7 +159,7 @@ It works only in interactive Pi. If another extension replaced the editor with o
 
 ## Idle compact
 
-*Compacting* replaces older messages with a summary. After a turn ends, a timer is set to 90% of the model's cache lifetime, counted from the last request. If Pi refreshed the cache in the meantime, the timer counts from that refresh instead; a refresh that was skipped, failed or has not finished does not count. When it fires, Pi compacts if it is still idle, nothing is queued and the conversation holds at least `minTokens` tokens.
+*Compacting* replaces older messages with a summary. After a turn ends, a timer is set to 90% of the model's cache lifetime, counted from the last request. If Pi refreshed the cache in the meantime, the timer counts from that refresh instead. If a refresh is about to be sent when the timer is due, the timer waits for it, at most until half of the remaining cache lifetime is gone. A refresh that is skipped or fails costs only that wait. When it fires, Pi compacts if it is still idle, nothing is queued and the conversation holds at least `minTokens` tokens.
 
 There is no timer when the model has no known cache lifetime, or one below `minCacheTtlSeconds`. Claude models from Anthropic, GitHub Copilot and Radius last 5 minutes by default and 1 hour with `PI_CACHE_RETENTION=long`, so with the starting settings they need the latter.
 

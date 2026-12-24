@@ -21,7 +21,7 @@ export function shouldIdleCompact(state: { config: IdleCompactConfig; idle: bool
  * While a large session sits idle, compacts it shortly before its prompt cache entry expires: the summary request reads the
  * conversation from that cache (compact.ts), and the next message sends the summary instead of reprocessing the whole context.
  * One timer, armed at `agent_settled`, counted from the last request; when it fires after a cache refresh completed, it is armed again
- * from that refresh (a refresh that was skipped, failed or is still running leaves it as it is). It is cancelled by `agent_start`, `model_select`,
+ * from that refresh (one that was skipped or failed only holds it for a moment, see `cache_warming_decision` below). It is cancelled by `agent_start`, `model_select`,
  * `session_start`, `session_tree` and `session_shutdown`. The TTL is the model's `promptCache` for the retention in PI_CACHE_RETENTION (Pi's own rule). The config
  * is read again when the timer fires; a failed compaction is reported and not retried.
  */
@@ -31,7 +31,8 @@ export function registerIdleCompact(pi: ExtensionAPI, getConfig: () => IdleCompa
   const fire = (ctx: ExtensionContext) => {
     timer = undefined;
     try {
-      if (arm(ctx)) return;
+      // A second later than Pi's next refresh, which is due at the same moment, so that its decision comes first.
+      if (arm(ctx, 1000)) return;
       if (!shouldIdleCompact({ config: getConfig(), idle: ctx.isIdle(), pendingMessages: ctx.hasPendingMessages(), tokens: ctx.getContextUsage()?.tokens })) return;
       run.active = true;
       run.skipped = undefined;
@@ -46,17 +47,27 @@ export function registerIdleCompact(pi: ExtensionAPI, getConfig: () => IdleCompa
     } catch { run.active = false; /* The context went stale (session replaced or reloaded): nothing to compact. */ }
   };
   /** Sets the timer for the cache's current age; false when there is none to set or its time has come. */
-  const arm = (ctx: ExtensionContext) => {
+  const arm = (ctx: ExtensionContext, extraMs = 0) => {
     cancel();
     const config = getConfig(), age = cache.ageMs(ctx);
     if (!config.enabled || !ctx.model || age === undefined) return false;
     const delay = idleCompactDelayMs(getPromptCacheTtlMs(ctx.model, undefined), config.minCacheTtlSeconds);
     if (delay === undefined || delay <= age) return false;
-    timer = setTimeout(() => fire(ctx), delay - age);
+    timer = setTimeout(() => fire(ctx), delay - age + extraMs);
     timer.unref?.();
     return true;
   };
   pi.on("agent_settled", async (_event, ctx) => { arm(ctx); });
+  // Pi's refresh falls due with the timer: wait for it, at most until half of the remaining lifetime is gone.
+  pi.on("cache_warming_decision", (event, ctx) => {
+    const ttl = ctx.model && getPromptCacheTtlMs(ctx.model, undefined), age = cache.ageMs(ctx);
+    if (event.action !== "warm" || !timer || ttl === undefined || age === undefined) return;
+    const holdMs = (ttl - age) / 2;
+    if (holdMs <= getCacheWarmingDelayMs(ttl)! - age) return;
+    cancel();
+    timer = setTimeout(() => fire(ctx), holdMs);
+    timer.unref?.();
+  });
   pi.on("agent_start", async () => cancel());
   pi.on("model_select", async () => cancel());
   pi.on("session_start", async () => cancel());
