@@ -106,6 +106,22 @@ test("the model is autocomplete.model, else the easy level's, else the session's
   assert.equal(await ask(), "chosen");
 });
 
+test("an easy-level model out of quota is cooled down, so the next request goes to the next preset's", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-utils-autocomplete-"));
+  const prior = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => { if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = prior; rmSync(dir, { recursive: true, force: true }); });
+  const h = harness(t), editor = h.open();
+  h.settings.levels = { easy: [{ model: "a/easy", preset: 0 }, { model: "a/spare", preset: 1 }] };
+  h.replies.push({ error: "429 quota, reset after 2h" });
+  h.type(editor, "hello");
+  await h.settle();
+  t.mock.timers.tick(RETRY_AFTER_MS);
+  h.type(editor, " there");
+  await h.settle();
+  assert.deepEqual(h.requests.map((request) => request.model), ["easy", "spare"]);
+});
+
 test("a failure is told once and pauses requests; usage is recorded once per sent message", async (t) => {
   const h = harness(t), editor = h.open();
   h.replies.push({ error: "quota" }, { text: "NONE" }, { error: "quota" });

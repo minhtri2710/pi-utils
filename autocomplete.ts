@@ -2,7 +2,8 @@ import { contentText, type Usage } from "@earendil-works/pi-ai";
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { renderFakeCursor, sliceByColumn, visibleWidth, type EditorComponent } from "@earendil-works/pi-tui";
 import { addUsage } from "@minhtri2710/pi-durable-shared/isolated-session";
-import { resolveLevel, type LevelsConfig } from "@minhtri2710/pi-durable-shared/levels";
+import { demoteModel } from "@minhtri2710/pi-durable-shared/cooldowns";
+import { isTransientModelError, resolveLevel, type LevelsConfig } from "@minhtri2710/pi-durable-shared/levels";
 import { resolveModel } from "@minhtri2710/pi-durable-shared/model";
 import { continuation, recentTalk, requestCompletion } from "./autocomplete-request.ts";
 
@@ -102,7 +103,12 @@ export function registerAutocomplete(pi: ExtensionAPI, getSettings: () => Settin
       const reply = await requestCompletion(ctx.modelRegistry, model, draft, talk, AbortSignal.any([own.signal, timeout]));
       record(reply.provider, reply.model, reply.usage);
       if (own.signal.aborted || timeout.aborted) return;
-      if (reply.stopReason === "error") return fail(reply.errorMessage ?? "the model returned an error");
+      if (reply.stopReason === "error") {
+        // A model picked from the easy level is skipped from here on, so the next request goes to another one.
+        const settings = getSettings(), spec = `${model.provider}/${model.id}`;
+        if (!settings.model && settings.levels.easy?.some((entry) => entry.model === spec) && isTransientModelError("model_error", reply.errorMessage)) demoteModel(spec, reply.errorMessage);
+        return fail(reply.errorMessage ?? "the model returned an error");
+      }
       const text = continuation(draft, contentText(reply.content));
       if (!text || !usable()) return;
       suggestion = { draft, text };
